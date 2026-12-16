@@ -1,6 +1,7 @@
 import type { MultistepPlan } from "@/pages/multistep/types"
 import type { searchChains } from "@/pages/multistep/utils/recommend"
 import type { SearchSkill } from "@/pages/multistep/utils/routeSearch"
+import type { SupplyLimits } from "@/pages/multistep/utils/supplies"
 import { defineStore } from "pinia"
 import { reactive, shallowRef } from "vue"
 
@@ -48,6 +49,6 @@ export const useMultistepRecommendStore = defineStore("multistep-recommend", () 
     excludeItems: loadExcludeItems()
   })
   const run = shallowRef<SearchRun>()
-  const checkupPlan = shallowRef<MultistepPlan>()
+  const checkupPlan = shallowRef<{ plan: MultistepPlan, limits: SupplyLimits }>()
   return { filters, run, checkupPlan }
 })

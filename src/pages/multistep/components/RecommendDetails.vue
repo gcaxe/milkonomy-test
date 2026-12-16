@@ -11,6 +11,7 @@ import { dailyOutputs } from "../utils/outputs"
 import { encodePlanCode } from "../utils/planCode"
 import { evaluateMatch } from "../utils/recommend"
 import { internalTransfers } from "../utils/routeSearch"
+import { purchaseKey } from "../utils/supplies"
 import TimeSharePanel from "./TimeSharePanel.vue"
 
 const props = defineProps<{ row: Match, mode: TaxMode }>()
@@ -47,7 +48,11 @@ watch(detail, async ({ plan }, _, onCleanup) => {
 
 function checkup() {
   const plan = detail.value.plan
-  store.checkupPlan = { ...plan, name: getTrans(getItemDetailOf(props.row.finalItem).name) + (enhance.value ? ` +${enhance.value.enhanceLevel}` : "") }
+  const { capitalM, start, startLimit } = store.filters
+  store.checkupPlan = {
+    plan: { ...plan, name: getTrans(getItemDetailOf(props.row.finalItem).name) + (enhance.value ? ` +${enhance.value.enhanceLevel}` : "") },
+    limits: { capitalM, quantities: start && startLimit != null ? { [purchaseKey(start)]: startLimit } : {} }
+  }
   router.push({ name: "MultistepCheckup" })
 }
 

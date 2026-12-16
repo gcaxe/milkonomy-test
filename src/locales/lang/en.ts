@@ -783,5 +783,21 @@ export default {
   "满负荷日利润": "Full-day profit",
   "可做工时": "Run time",
   "受限日利润": "Limited daily profit",
-  "按资金和货量可支持的工时筛选和排名。按一次备料、当天不回款、空余时间无收益估算。": "Daily profit filters and ranking use the hours your budget and supply can cover. Assumes one purchase, no reinvestment and no income during idle time."
+  "按资金和货量可支持的工时筛选和排名。按一次备料、当天不回款、空余时间无收益估算。": "Daily profit filters and ranking use the hours your budget and supply can cover. Assumes one purchase, no reinvestment and no income during idle time.",
+  // 多步配方搜索
+  "备料与可做工时": "Supplies and run time",
+  "清除限制": "Clear limits",
+  "备用项目日利润（M）": "Alternative daily profit (M)",
+  "满负荷备料费": "Full-day purchases",
+  "资金不足一天": "Budget covers less than a day",
+  "含备用项目的日利润": "Daily profit with alternative",
+  "外购原料缺价，请先补全买价": "Enter missing purchase prices to estimate run time",
+  "外购物品": "Purchases",
+  "满负荷日需求": "Units for 24 hours",
+  "估算日成交量": "Est. daily volume",
+  "可购数量": "Available units",
+  "预计用量": "Planned units",
+  "限量": "Limiting",
+  "只统计外购、茶和金币，背包原料不占采购预算。成交量仅供参考，填写可购数量才会限制工时。": "Covers purchases, drinks and coins. Items from your bag use no cash. Enter available quantities to limit run time. Trading volume is for reference only.",
+  "一次备料，当天不回款。剩余时间按备用项目日利润等比例折算，未计切换损耗。": "Assumes one purchase and no reinvestment. Remaining hours earn the alternative rate with no switching cost."
 }

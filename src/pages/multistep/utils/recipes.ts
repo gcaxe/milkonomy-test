@@ -4,6 +4,7 @@ import { CoinifyCalculator, DecomposeCalculator, TransmuteCalculator } from "@/c
 import { EnhanceCalculator } from "@/calculator/enhance"
 import { ManufactureCalculator } from "@/calculator/manufacture"
 import { getActionDetailOf, getAlchemyEssenceDropTable, getAlchemyRareDropTable, getCoinifyTimeCost, getDecomposeTimeCost, getGameDataApi, getTransmuteTimeCost } from "@/common/apis/game"
+import { getTeaIngredientList } from "@/common/apis/player"
 import { getTrans } from "@/locales"
 import { COIN_HRID } from "@/pinia/stores/game"
 
@@ -278,6 +279,8 @@ export interface EnhanceRecipeInfo {
   protects: number
   /** 每批（一件）的输入：数量已按期望次数折算 */
   inputs: { hrid: string, count: number, auto: boolean, level: number, position: "top" | "left" | "right" }[]
+  /** 自动消耗的茶，独立于连线，保持旧配方码的引脚顺序。 */
+  tea: { hrid: string, count: number, auto: true, level: number }[]
   /** 每批的输出 */
   outputs: { hrid: string, count: number, level: number }[]
   /** 每批耗时 ns（= 期望次数 × 单次有效耗时 / 效率） */
@@ -310,5 +313,6 @@ export function resolveEnhanceRecipe(node: GraphNode): EnhanceRecipeInfo {
       : [])
   ]
   const outputs = [{ hrid: gear, count: 1, level: x }]
-  return { actions, protects, inputs, outputs, timeCost: actions * calc.effectiveTimeCost / calc.efficiency }
+  const tea = getTeaIngredientList(calc).filter(t => t.hrid).map(t => ({ hrid: t.hrid, count: t.count * actions, auto: true as const, level: 0 }))
+  return { actions, protects, inputs, tea, outputs, timeCost: actions * calc.effectiveTimeCost / calc.efficiency }
 }

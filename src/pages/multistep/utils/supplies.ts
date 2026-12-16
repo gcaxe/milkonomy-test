@@ -1,0 +1,38 @@
+/** 只统计要备的外购物品、茶和金币。来自背包的物品按机会成本参与利润，不占用本次买入预算。 */
+export interface Purchase {
+  hrid: string
+  level: number
+  count: number
+  cost: number
+  missing: boolean
+  npc: boolean
+}
+
+export function purchaseKey(hrid: string, level = 0, npc = false) {
+  return `${hrid}@${level}${npc ? "/npc" : ""}`
+}
+
+/** 在一次备料、不滚动回款的假设下，返回能覆盖的整天比例。 */
+export function coverage(available: number | undefined | null, needed: number) {
+  return available == null || !(needed > 0) ? 1 : Math.min(1, Math.max(0, available) / needed)
+}
+
+export interface SupplyLimits {
+  capitalM?: number
+  quantities: Record<string, number | undefined>
+}
+
+/** 从配平的单批精确数量推算采购清单。无报价的外购项不按免费原料处理。 */
+export function planSupplies(purchases: Map<string, Purchase>, batchesPerDay: number, limits: SupplyLimits) {
+  const items = [...purchases.entries()].map(([key, p]) => {
+    const perDay = p.count * batchesPerDay
+    const costPD = p.cost * batchesPerDay
+    return { ...p, key, perDay, costPD, share: coverage(limits.quantities[key], perDay) }
+  }).sort((a, b) => b.costPD - a.costPD)
+  const missing = items.some(i => i.missing)
+  const costPD = items.reduce((sum, i) => sum + i.costPD, 0)
+  const budgetShare = coverage(limits.capitalM == null ? null : limits.capitalM * 1e6, costPD)
+  const fraction = items.reduce((s, i) => Math.min(s, i.share), budgetShare)
+  const limiting = items.filter(i => i.share === fraction && fraction < 1).map(i => i.key)
+  return { items, missing, costPD, fraction, limiting, budgetLimited: budgetShare === fraction && fraction < 1 }
+}

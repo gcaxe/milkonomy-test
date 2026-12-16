@@ -162,6 +162,9 @@ it("端到端配平：三造得到+0 → 强化+10 → 出售（含自定义价�
   backpackNodes.find((n: any) => n.id === "red-1").obtain = "backpack"
   const r2 = balanceAndMutate(backpackNodes, wires, rows)
   expect(r2.startItemCost).toBeCloseTo(r1.startItemCost * 0.96, 0)
+  expect(r2.purchases.has(`${gear}@0`)).toBe(false)
+  expect([...r2.purchases.values()].reduce((sum, p) => sum + p.cost, 0)).toBeCloseTo(r2.totalCost - r2.startItemCost, 2)
+  expect([...r2.purchases.values()].some(p => p.hrid.endsWith("_tea") && p.cost > 0)).toBe(true)
   console.log(`[背包] 本体成本 ${r1.startItemCost.toFixed(0)} -> ${r2.startItemCost.toFixed(0)}（×0.96）`)
 
   // item 6b：叶子保留于背包 → 不计税（税后=税前）
@@ -757,6 +760,7 @@ it("副产物分支和彩虹共用从搜索到配方码再到蓝图配平的利�
       const decoded = await decodePlanCode(await encodePlanCode(plan))
       const result = balanceAndMutate(decoded.nodes, decoded.wires, decoded.rows)
       expect(result.steps).toHaveLength(row.route.length)
+      expect([...result.purchases.values()].reduce((sum, item) => sum + item.cost, 0)).toBeCloseTo(result.totalCost, 5)
       expect(result.dailyProfit).toBeCloseTo(row.profitPD, 2)
       expect(result.steps.reduce((sum, s) => sum + s.chainContributionDaily!, 0)).toBeCloseTo(row.profitPD, 2)
     }
@@ -791,6 +795,13 @@ it("单修炼金可找到两种催化剂分解海盗精炼碎片，再点金海�
     expect(row.primaryShare).toBeCloseTo(1)
     const { result, plan } = evaluateMatch(row, "post")
     expect(result.dailyProfit).toBeCloseTo(row.profitPD, 2)
+    const { planSupplies, purchaseKey } = await import("@/pages/multistep/utils/supplies")
+    const key = purchaseKey(row.startItem)
+    const supply = planSupplies(result.purchases, 86400e9 / result.totalTime, { capitalM: row.costPD / 2e6, quantities: { [key]: row.startPD / 3 } })
+    expect(supply.costPD).toBeCloseTo(row.costPD, 2)
+    expect(supply.fraction).toBeCloseTo(1 / 3, 8)
+    expect(supply.items.some(i => i.hrid === "/items/pirate_essence")).toBe(false)
+    expect(supply.items.some(i => i.hrid.endsWith("_tea"))).toBe(true)
     const coins = dailyOutputs(plan, result).find(o => o.hrid === "/items/coin")!
     expect(coins.perDay).toBeCloseTo(coins.revenueDay)
     expect(row.taxPD).toBeCloseTo((row.profitPD + row.costPD - coins.revenueDay) * 0.04 / 0.96, 2)

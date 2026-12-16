@@ -29,7 +29,9 @@ function prepareStep(action: Action, pins: { hrid: string }[]): Step | null {
     if (used.has(i)) continue
     const price = multistepPrice(item.hrid, 0, "ask", item.price)
     if (price < 0 && item.count > 0) return null
-    hiddenCost += price * item.count
+    // 额外茶也纳入外购量限制，但无蓝图引脚，不作为接线候选。
+    if (item.hrid !== COIN_HRID) inputs.push({ hrid: item.hrid, price, count: item.count, auto: true })
+    else hiddenCost += price * item.count
   }
   const outputs = getFuncOutputPins(action, 0, calc).map((pin, i) => {
     const item = calc.productListWithPrice[i]
@@ -63,7 +65,7 @@ function enhanceStep(hrid: string, levels: NonNullable<SearchOptions["enhance"]>
     mainItemHrid: hrid,
     actionHrid: "/actions/enhancing/enhance",
     catalystRank: 0,
-    inputs: recipe.inputs.map(i => ({ ...i, price: multistepPrice(i.hrid, i.level, "ask") })),
+    inputs: [...recipe.inputs, ...recipe.tea].map(i => ({ ...i, price: multistepPrice(i.hrid, i.level, "ask") })),
     outputs: [{ hrid, count: 1, price, tax: price * (1 - SELL_TAX_FACTOR), main: true }],
     enhance,
     hiddenCost: 0,

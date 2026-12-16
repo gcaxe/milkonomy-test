@@ -1,4 +1,5 @@
 import type { GraphNode, GraphWire, NodeCalcResult, UpupItemRow } from "../types"
+import type { Purchase } from "./supplies"
 import type { Action } from "~/game"
 import { GatherCalculator } from "@/calculator/gather"
 import { getActionDetailOf, getPriceOf } from "@/common/apis/game"
@@ -7,6 +8,7 @@ import { SELL_TAX_FACTOR } from "@/common/constants/market"
 import { getTrans } from "@/locales"
 import { COIN_HRID, PriceStatus, useGameStore } from "@/pinia/stores/game"
 import { type AlchemyActionKey, buildMultistepCalculator, getFuncOutputPins, getGatherActionsOf, getNpcPriceOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB } from "./recipes"
+import { purchaseKey } from "./supplies"
 
 /** 蓝图和路线搜索共用同一份手动价，未设置时才取行情或计算器特例价。 */
 export function multistepPrice(hrid: string, level: number, type: "ask" | "bid", fallback?: number): number {
@@ -25,6 +27,7 @@ export interface BalanceResult {
   nodeInfo: Map<string, NodeCalcResult>
   /** 对外产量，保留配平原始精度，彩虹节点只记盈余。 */
   outputQuantities: Map<string, number>
+  purchases: Map<string, Purchase>
   /** 单批处理耗时（ns） */
   totalTime: number
   /** 单批成本 */
@@ -135,12 +138,12 @@ function buildNodeRecipe(n: GraphNode, mainLevel: number = 0): NodeRecipe | null
   if (!isFuncResolved(n)) return null
   if (n.funcClass === "C") {
     const r = resolveEnhanceRecipe(n)
-    const inputs = r.inputs.map(i => ({ hrid: i.hrid, count: i.count, level: i.level, auto: i.auto }))
+    const inputs = [...r.inputs, ...r.tea]
     const outputs = r.outputs.map(o => ({ hrid: o.hrid, count: o.count, rate: 1, level: o.level }))
     return {
       calc: null,
       inputs,
-      inputEntryIdx: inputs.map((_, i) => i),
+      inputEntryIdx: r.inputs.map((_, i) => i),
       outputs,
       outputEntryIdx: outputs.map((_, i) => i),
       timeCostPerBatch: r.timeCost,
@@ -201,6 +204,21 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
   const funcInfo = new Map<string, { actions: number, timeCostPerBatch: number, hiddenCost: number }>()
   // buffs 由 player API 的 watcher（gameData / playerStore.config 变化）自动重建，与首页同源
   let noListing = false
+  const purchases = new Map<string, Purchase>()
+  function buy(hrid: string, level: number, count: number, price: number, npc = false) {
+    if (!(count > 0)) return
+    const key = purchaseKey(hrid, level, npc)
+    const item = purchases.get(key) ?? { hrid, level, count: 0, cost: 0, missing: false, npc }
+    const cost = count * Math.max(0, price)
+    // 炼金手续费以动作次数 × 每次金币计价，购物清单需要实际金币数。
+    item.count += hrid === COIN_HRID ? cost : count
+    item.cost += cost
+    if (price < 0) {
+      item.missing = true
+      noListing = true
+    }
+    purchases.set(key, item)
+  }
   /** 价格取值：手动价优先，否则市场价；-1（无挂单）时打标提醒 */
   function usedPrice(hrid: string, level: number, type: "ask" | "bid"): number {
     const price = multistepPrice(hrid, level, type)
@@ -213,6 +231,7 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     funcInfo,
     nodeInfo,
     outputQuantities,
+    purchases,
     totalTime: 0,
     totalCost: 0,
     startItemCost: 0,
@@ -385,7 +404,7 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     // 购买/来自背包/NPC 购买的红节点计入成本
     if (v.varKind === "red" && v.hrid) {
       if (v.obtain === "gather") continue
-      let price = usedPrice(v.hrid, level, "ask")
+      let price = multistepPrice(v.hrid, level, "ask")
       if (v.obtain === "npc") {
         // NPC 固定价格购买（奶酪武器/木制武器/工具 5000；实习护符 250000），不受市场价与税率影响
         const npc = getNpcPriceOf(v.hrid)
@@ -394,6 +413,8 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
         // 来自背包：按所选买入侧价格 ×（1-税率）计价（左价/左价-/右价/右价+；市场价格不做换算）
         price = price * SELL_TAX_FACTOR
       }
+      if (v.obtain !== "backpack") buy(v.hrid, level, q, price, v.obtain === "npc")
+      else if (price < 0 && q > 0) noListing = true
       const cost = q * Math.max(0, price)
       redUnitPrice.set(v.id, price)
       totalCost += cost
@@ -444,8 +465,9 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
       taxTotal += pre - after
     }
     if (deficit > 0) {
-      const buy = usedPrice(v.hrid, level, "ask")
-      redCost = deficit * (buy < 0 ? 0 : buy)
+      const price = usedPrice(v.hrid, level, "ask")
+      buy(v.hrid, level, deficit, price)
+      redCost = deficit * Math.max(0, price)
       totalCost += redCost
     }
     nodeInfo.set(v.id, {
@@ -514,14 +536,16 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
       for (const [i, e] of recipe.calc.ingredientListWithPrice.entries()) {
         if (wiredEntryIdx.has(i)) continue
         const price = multistepPrice(e.hrid, e.level ?? 0, "ask", e.price)
+        buy(e.hrid, e.level ?? 0, actions * e.count, price)
         if (price < 0) continue
         hiddenCost += actions * e.count * price
       }
     } else {
-      // 强化节点：自动供给（金币）按市场价计，材料/保护/本体均由连线供应
+      // 强化节点：自动供给（金币、茶）按市场价计，材料/保护/本体均由连线供应
       for (const i of recipe.inputs) {
         if (!i.auto) continue
         const price = usedPrice(i.hrid, i.level, "ask")
+        buy(i.hrid, i.level, actions * i.count, price)
         if (price < 0) continue
         hiddenCost += actions * i.count * price
       }
@@ -547,7 +571,7 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
 
   // 用时占比明细：处理物品/动作/处理数量/动作次数/批次耗时/工时占比/动作次数/h
   const ALCHEMY_ACTION_LABEL: Record<string, string> = { coinify: "点金", decompose: "分解", transmute: "转化" }
-  const CATALYST_LABEL: Record<number, string> = { 0: "", 1: " · 普通催化剂", 2: " · 至高催化剂" }
+  const CATALYST_LABEL: Record<number, string> = { 0: "", 1: "普通催化剂", 2: "至高催化剂" }
   const steps: BalanceStep[] = []
   for (const [funcId, fa] of funcActions) {
     const func = nodeMap.get(funcId)
@@ -560,7 +584,8 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     } else if (func.funcClass === "A") {
       actionLabel = getTrans(func.actionHrid!.split("/")[2] as any)
     } else {
-      actionLabel = `${ALCHEMY_ACTION_LABEL[func.actionHrid!.split("/").pop() as string]}${CATALYST_LABEL[func.catalystRank ?? 0]}`
+      const catalyst = CATALYST_LABEL[func.catalystRank ?? 0]
+      actionLabel = [getTrans(ALCHEMY_ACTION_LABEL[func.actionHrid!.split("/").pop()!]), catalyst && getTrans(catalyst)].filter(Boolean).join(" · ")
     }
     const batchTime = fa.actions * fa.recipe.timeCostPerBatch
     // 独立盈亏：假设这一步单独跑，按市场价买全部原料、卖全部产物（含税）。
@@ -638,6 +663,7 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     funcInfo,
     nodeInfo,
     outputQuantities,
+    purchases,
     totalTime,
     totalCost,
     startItemCost,

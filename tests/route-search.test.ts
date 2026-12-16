@@ -168,3 +168,18 @@ it("货量按同名原料的外购总量折算，彩虹抵消后只补缺口，�
   expect(plain.startPD).toBe(24)
   expect(plain.hours).toBe(9)
 })
+
+it("同一主干保留不同的税前、税后最优分支，并在资金不足时重新择优", async () => {
+  const source = step("x", ["raw"], 10)
+  source.outputs.push({ hrid: "y", count: 1, price: 15, tax: 0.6, main: true })
+  const costly = step("costly", ["y", "other"], 200)
+  costly.inputs[1].price = 100
+  const steps = [source, step("goal", ["x"], 100), costly, step("cheap", ["y"], 99)]
+  const opts = { ...options, target: "goal", sharedOutputs: true, maxPurpleNodes: 2 }
+  const { pre, post } = await searchRoutes(steps, opts)
+  expect(pre[0].route[2].step.mainItemHrid).toBe("costly")
+  expect(post[0].route[2].step.mainItemHrid).toBe("cheap")
+  const capped = await searchRoutes(steps, { ...opts, capital: 120 })
+  expect(capped.pre[0].route[2].step.mainItemHrid).toBe("cheap")
+  expect(capped.pre.filter(m => m.extra.length)).toHaveLength(1)
+})

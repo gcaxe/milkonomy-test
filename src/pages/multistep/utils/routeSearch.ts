@@ -1,3 +1,5 @@
+import { coverage } from "./supplies"
+
 export const craftSkills = ["cheesesmithing", "crafting", "tailoring"] as const
 export const searchSkills = [...craftSkills, "cooking", "brewing", "alchemy"] as const
 export type SearchSkill = typeof searchSkills[number]
@@ -201,7 +203,7 @@ function shareMaterials({ parts, totals, savedTax }: Candidate): Candidate | und
       let c = source.consumer
       while (c >= 0) {
         const dest = parts[c]
-        const i = dest.step.inputs.findIndex(v => v.hrid === product.hrid)
+        const i = dest.step.inputs.findIndex(v => !v.auto && v.hrid === product.hrid)
         if (i >= 0 && !(c === driver && i === 0) && !parts.some(n => n.consumer === c && n.input === i)
           && !extra.some(e => e.consumer === c && e.input === i)) {
           const input = dest.step.inputs[i]
@@ -227,13 +229,26 @@ function shareMaterials({ parts, totals, savedTax }: Candidate): Candidate | und
   if (extra.length) return { parts, totals, extra, savedTax }
 }
 
-/** 用另一个主产物驱动第二个末端加工。候选按合并后的税后日利润比较，保留原主干。 */
-function bestBranch(base: Candidate, consumers: Map<string, Consumer[]>, order: Map<Step, number>, options: SearchOptions, indexed: IndexedStep[]): Candidate | undefined {
+function primaryTime(parts: Part[], primary?: SearchSkill) {
+  return primary ? parts.reduce((sum, n) => sum + (n.step.actionHrid.startsWith(`/actions/${primary}/`) ? n.actions * n.step.time : 0), 0) : 0
+}
+
+function validShare(share: number, options: SearchOptions) {
+  return !options.primary || (share > 0 && share + 1e-10 >= (options.minPrimaryShare ?? 0))
+}
+
+/** 第二个末端按两榜各自选优，使用同样的资金、货量、主修占比与利润率限制。 */
+function bestBranches(base: Candidate, consumers: Map<string, Consumer[]>, order: Map<Step, number>, options: SearchOptions, indexed: IndexedStep[]): Candidate[] {
   const { parts, totals } = base
-  if (totals.missing) return
+  if (totals.missing) return []
   const low = parts.reduce((sum, n) => sum + indexed[order.get(n.step)!].low, 0)
-  let best: Candidate | undefined
-  let bestRate = -Infinity
+  let bestPre: Candidate | undefined
+  let bestPost: Candidate | undefined
+  let preFloor = -Infinity
+  let postFloor = -Infinity
+  const time = primaryTime(parts, options.primary)
+  const limitedItem = options.startLimit != null ? options.start : undefined
+  const demand = limitedItem ? startDemand(parts, base.extra, limitedItem) : 0
   for (let producer = 1; producer < parts.length; producer++) {
     const source = parts[producer]
     for (let output = 0; output < source.step.outputs.length; output++) {
@@ -258,19 +273,42 @@ function bestBranch(base: Candidate, consumers: Map<string, Consumer[]>, order: 
           cost: totals.cost + (entry.cost - Math.max(0, ingredient.price) * ingredient.count) * actions,
           missing: 0
         }
-        const rate = (next.revenue - next.tax - next.cost) / next.time
-        if (rate <= bestRate) continue
-        bestRate = rate
-        best = {
+        if (options.primary) {
+          const extraTime = step.actionHrid.startsWith(`/actions/${options.primary}/`) ? entry.time * actions : 0
+          if (!validShare((time + extraTime) / next.time, options)) continue
+        }
+        const addedDemand = limitedItem
+          ? step.inputs.reduce((sum, i, index) => sum + (index !== input && i.hrid === limitedItem ? i.count * actions : 0), 0)
+          : 0
+        const runs = DAY / next.time
+        const fraction = Math.min(coverage(options.capital, next.cost * runs), coverage(options.startLimit, (demand + addedDemand) * runs))
+        const before = next.revenue - next.cost
+        const after = before - next.tax
+        const pre = before * runs * fraction
+        const post = after * runs * fraction
+        const minProfit = next.cost * options.profitRateMin / 100
+        const usePre = pre > preFloor && pre >= options.minDaily && before > minProfit
+        const usePost = post > postFloor && post >= options.minDaily && after > minProfit
+        if (!usePre && !usePost) continue
+        const branch = {
           parts: [...parts, { step, depth: 1, actions, consumer: -1, input: -1, output: -1 }],
           totals: next,
           extra: [{ producer, output, consumer: parts.length, input, rainbow: false }],
           savedTax: base.savedTax + product.tax * qty
         }
+        if (usePre) {
+          preFloor = pre
+          bestPre = branch
+        }
+        if (usePost) {
+          postFloor = post
+          bestPost = branch
+        }
       }
     }
   }
-  return best
+  if (!bestPre) return bestPost ? [bestPost] : []
+  return bestPost && bestPost !== bestPre ? [bestPre, bestPost] : [bestPre]
 }
 
 export interface SearchProgress {
@@ -309,10 +347,8 @@ function leaderboard(mode: TaxMode, options: SearchOptions) {
     const profitRate = totals.cost > 0 ? profit / totals.cost : 0
     const profitPD = profit * DAY / totals.time
     if (!(profitPD >= options.minDaily && profitRate > options.profitRateMin / 100)) return
-    const primaryShare = options.primary
-      ? parts.reduce((sum, n) => sum + (n.step.actionHrid.startsWith(`/actions/${options.primary}/`) ? n.actions * n.step.time : 0), 0) / totals.time
-      : 0
-    if (options.primary && (!primaryShare || primaryShare + 1e-10 < (options.minPrimaryShare ?? 0))) return
+    const primaryShare = primaryTime(parts, options.primary) / totals.time
+    if (!validShare(primaryShare, options)) return
     const final = parts[0].step.outputs[finalPin]
     const profitPerUnit = profit / final.count
     if (![profitPD, profitRate, profitPerUnit].every(Number.isFinite)) return
@@ -323,7 +359,7 @@ function leaderboard(mode: TaxMode, options: SearchOptions) {
     const startItem = parts[start].step.inputs[0].hrid
     const startPD = startDemand(parts, extra, startItem) * DAY / totals.time
     const costPD = totals.cost * DAY / totals.time
-    const fraction = Math.min(1, options.capital != null && costPD > 0 ? options.capital / costPD : 1, options.startLimit != null && options.start === startItem && startPD > 0 ? options.startLimit / startPD : 1)
+    const fraction = Math.min(coverage(options.capital, costPD), coverage(options.start === startItem ? options.startLimit : undefined, startPD))
     const limitedProfitPD = fraction * profitPD
     if (!(fraction > 0 && limitedProfitPD >= options.minDaily)) return
     count++
@@ -366,8 +402,8 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
     const { outputs } = entry.step
     order.set(entry.step, order.size)
     if (!entry.step.enhance) {
-      entry.step.inputs.forEach(({ hrid, count }, input) => {
-        if (!(count > 0)) return
+      entry.step.inputs.forEach(({ hrid, count, auto }, input) => {
+        if (auto || !(count > 0)) return
         if (!consumers.has(hrid)) consumers.set(hrid, [])
         consumers.get(hrid)!.push({ entry, input })
       })
@@ -432,9 +468,9 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
         if (options.sharedOutputs && !options.enhance) {
           const shared = shareMaterials(route.value)
           if (shared && !record(shared, cursor.finalPin)) return finish(true)
-          // 每个主干先尝试一个收益最好的附加加工，避免大量近似分支挤占其他主干的预算。
-          const branch = bestBranch(route.value, consumers, order, options, indexed)
-          if (branch && !record(branch, cursor.finalPin)) return finish(true)
+          for (const branch of bestBranches(route.value, consumers, order, options, indexed)) {
+            if (!record(branch, cursor.finalPin)) return finish(true)
+          }
         }
         next.push(cursor)
       }
