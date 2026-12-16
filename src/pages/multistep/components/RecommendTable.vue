@@ -15,6 +15,16 @@ const page = ref(1)
 const pageSize = 20
 const query = ref("")
 const grouping = ref("all")
+const branchesOnly = ref(false)
+const sharedOnly = ref(false)
+function branched(row: Match) {
+  return row.extra.some(e => !e.rainbow)
+}
+function shared(row: Match) {
+  return row.extra.some(e => e.rainbow)
+}
+const hasBranches = computed(() => props.rows.some(branched))
+const hasShared = computed(() => props.rows.some(shared))
 const groups = [["all", "全部路线"], ["steps", "相同步骤和连线"], ["ends", "相同起点和成品"]]
 const initialSort = props.constrained ? "limitedProfitPD" : "profitPD"
 const sort = ref<{ prop: "profitPD" | "profitPH" | "profitRate" | "profitPerUnit" | "taxPD" | "costPD" | "primaryShare" | "limitedProfitPD" | "hours", order: string }>({
@@ -46,7 +56,11 @@ const filtered = computed(() => {
   }
   const seen = new Set<string>()
   const rows = props.rows.filter((row) => {
-    if (q && !matches(row.finalItem) && !row.route.some(n => n.step.inputs.some(i => matches(i.hrid)))) return false
+    if ((branchesOnly.value && !branched(row)) || (sharedOnly.value && !shared(row))) return false
+    if (q && !row.route.some(n => n.step.inputs.some(i => matches(i.hrid))
+      || n.step.outputs.some(o => o.main && o.count > 0 && matches(o.hrid)))) {
+      return false
+    }
     if (grouping.value === "all") return true
     const pair = grouping.value === "steps" ? routeShapeKey(row) : `${row.startItem}>${row.finalItem}`
     if (seen.has(pair)) return false
@@ -68,6 +82,12 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
   <el-card class="mt-5">
     <div v-if="rows.length" class="tools">
       <el-input v-model="query" clearable :placeholder="t('筛选原料或成品，支持拼音')" style="width: 240px" />
+      <el-checkbox v-if="hasBranches" v-model="branchesOnly">
+        {{ t('只看多根') }}
+      </el-checkbox>
+      <el-checkbox v-if="hasShared" v-model="sharedOnly">
+        {{ t('只看共用') }}
+      </el-checkbox>
       <el-radio-group v-model="grouping" size="small">
         <el-radio-button v-for="[value, label] in groups" :key="value" :value="value">
           {{ t(label) }}
@@ -103,11 +123,14 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
           </div>
         </template>
       </el-table-column>
-      <el-table-column :label="t('步数')" width="60" align="center">
+      <el-table-column :label="t('步数')" width="78" align="center">
         <template #default="{ row }">
           {{ row.route.length }}
-          <el-tag v-if="row.extra.length" size="small">
-            {{ row.extra[0].rainbow ? t('共用') : t('分支') }}
+          <el-tag v-if="branched(row)" size="small">
+            {{ t('多根') }}
+          </el-tag>
+          <el-tag v-if="shared(row)" type="success" size="small">
+            {{ t('共用') }}
           </el-tag>
         </template>
       </el-table-column>

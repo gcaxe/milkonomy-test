@@ -734,7 +734,6 @@ export default {
   "存在无挂单物品，请核对自定义价格和实际成交情况": "Missing listings. Check custom prices and actual availability.",
   "配方未能完整配平，请检查原料数量与连线": "Could not balance all steps. Check quantities and connections.",
   "多步配方搜索说明": "A search builds both rankings. Daily profit and profit rate filters apply separately to each. M means one million coins.\nThe cutoff counts steps with low pre-tax daily profit, including losses. The allowance applies to the entire route.\nSearch checks two- and three-step routes first. Choose a target to focus on one output, including primary transmutation and decomposition drops.\nThe first ingredient drives the blueprint. Expand a row for time shares, tax and both codes. Unit profit is per target item or successful coinification.",
-  // 多步配方搜索
   "搜索副产物分支与共用原料": "Include branching and shared materials",
   "指定的起始物品本轮允许使用，已保存的排除清单不变。": "Your selected first ingredient overrides its exclusion for this search only.",
   "中间品省税 / 天": "Tax avoided / day",
@@ -752,7 +751,6 @@ export default {
   "已拆分的步骤中未发现满负荷亏损。": "No individual losses found among the evaluated steps.",
   "中间品内部转移免税，出售时扣税，金币和保留产物免税。差额按实际买卖量结算。": "Internal transfers, coins and retained outputs are tax free. Only actual sales are taxed.",
   "折算日贡献等于满负荷日利润乘以时间占比。整条路线的日利润请看链内口径。": "Weighted contribution is standalone daily profit times time share. Use the chain view for total profit.",
-  // 多步配方搜索
   "不限职业": "All skills",
   "单项专精": "One skill",
   "主修与辅修": "Primary + secondary",
@@ -784,7 +782,6 @@ export default {
   "可做工时": "Run time",
   "受限日利润": "Limited daily profit",
   "按资金和货量可支持的工时筛选和排名。按一次备料、当天不回款、空余时间无收益估算。": "Daily profit filters and ranking use the hours your budget and supply can cover. Assumes one purchase, no reinvestment and no income during idle time.",
-  // 多步配方搜索
   "备料与可做工时": "Supplies and run time",
   "清除限制": "Clear limits",
   "备用项目日利润（M）": "Alternative daily profit (M)",
@@ -799,5 +796,8 @@ export default {
   "预计用量": "Planned units",
   "限量": "Limiting",
   "只统计外购、茶和金币，背包原料不占采购预算。成交量仅供参考，填写可购数量才会限制工时。": "Covers purchases, drinks and coins. Items from your bag use no cash. Enter available quantities to limit run time. Trading volume is for reference only.",
-  "一次备料，当天不回款。剩余时间按备用项目日利润等比例折算，未计切换损耗。": "Assumes one purchase and no reinvestment. Remaining hours earn the alternative rate with no switching cost."
+  "一次备料，当天不回款。剩余时间按备用项目日利润等比例折算，未计切换损耗。": "Assumes one purchase and no reinvestment. Remaining hours earn the alternative rate with no switching cost.",
+  "只看多根": "Multiple end steps",
+  "只看共用": "Shared outputs",
+  "多根": "Multi"
 }

@@ -183,3 +183,94 @@ it("同一主干保留不同的税前、税后最优分支，并在资金不足�
   expect(capped.pre[0].route[2].step.mainItemHrid).toBe("cheap")
   expect(capped.pre.filter(m => m.extra.length)).toHaveLength(1)
 })
+
+it("同一上游既驱动两个末端，又能通过彩虹线补足两端原料，不重复消费", async () => {
+  const source = step("x", ["raw"], 30)
+  source.outputs.push(
+    { hrid: "y", count: 2, price: 10, tax: 0.4, main: true },
+    { hrid: "p", count: 1.5, price: 8, tax: 0.32, main: true },
+    { hrid: "q", count: 0.25, price: 4, tax: 0.16, main: true }
+  )
+  const steps = [source, step("a", ["x", "p"], 100), step("b", ["y", "q"], 150)]
+  const { post } = await searchRoutes(steps, { ...options, sharedOutputs: true, target: "a", maxPurpleNodes: 2 })
+  const row = post.find(m => m.route[1].output === 0 && m.extra.length === 3 && m.extra.some(e => !e.rainbow && e.output === 1))!
+  expect(row).toBeTruthy()
+  expect(row.route.filter(n => n.consumer < 0)).toHaveLength(2)
+  const edges = internalTransfers(row)
+  expect(edges.map(e => e.hrid).sort()).toEqual(["p", "q", "x", "y"])
+  expect(edges.reduce((sum, edge) => sum + edge.savedTax, 0)).toBeCloseTo(row.savedTaxPD)
+  expect(row.costPD).toBeCloseTo((10 + 1.75 * 10) * 6)
+  expect(row.profitPD).toBeCloseTo((100 + 2 * 150 + 0.5 * 8) * 0.96 * 6 - row.costPD)
+})
+
+it("并行分支可分享副产物，双向互供不能形成环，跨分支也要遵守最长路径", async () => {
+  const left = step("x", ["raw", "q"], 30)
+  const right = step("y", ["ore", "p"], 30)
+  left.outputs.push({ hrid: "p", count: 1, price: 8, tax: 0.32, main: true })
+  right.outputs.push({ hrid: "q", count: 1, price: 8, tax: 0.32, main: true })
+  const sink = step("goal", ["x", "y"], 200)
+  const opts = { ...options, sharedOutputs: true, target: "goal" }
+  for (const maxPurpleNodes of [2, 3, 5]) {
+    const { post } = await searchRoutes([left, right, sink], { ...opts, maxPurpleNodes })
+    const merged = post.filter(m => m.route.filter(n => n.consumer === 0).length === 2 && m.extra.length)
+    if (maxPurpleNodes === 2) {
+      expect(merged).toHaveLength(0)
+    } else {
+      expect(merged).toHaveLength(1)
+      expect(merged[0].extra).toHaveLength(1)
+      expect(merged[0].extra[0].rainbow).toBe(true)
+      expect(merged[0].costPD).toBeCloseTo(30 * 8)
+    }
+  }
+})
+
+it("按起点、深度和低利润步数剪枝，两条不同长度的合法路线都不丢失", async () => {
+  const direct = step("mid", ["raw"], 1)
+  const via = step("mid", ["first"], 30)
+  const first = step("first", ["raw"], 20)
+  const end = step("goal", ["mid"], 80)
+  const optionsWithDriver = { ...options, start: "raw", target: "goal", maxPurpleNodes: 3 }
+  const steps = [direct, via, first, end]
+  const directOnly = await searchRoutes(steps, { ...optionsWithDriver, maxII: 1, maxPurpleNodes: 2 })
+  expect(directOnly.post.map(r => r.route.length)).toEqual([2])
+  const profitableOnly = await searchRoutes(steps, { ...optionsWithDriver, maxII: 0 })
+  expect(profitableOnly.post.map(r => r.route.length)).toEqual([3])
+  const both = await searchRoutes(steps, { ...optionsWithDriver, maxII: 1 })
+  expect(both.post.map(r => r.route.length)).toEqual([2, 3])
+})
+
+it("无效候选很多时不消耗有效路线预算，轮流搜索仍能找到可行链", async () => {
+  const invalid = Array.from({ length: 2200 }, (_, i) => step("mid", [`other${i}`], 40))
+  const steps = [...invalid, step("mid", ["raw"], 30), step("goal", ["mid"], 80)]
+  const found = await searchRoutes(steps, { ...options, start: "raw", target: "goal", maxPaths: 1 })
+  expect(found.stats).toEqual({ searched: 1, pre: 1, post: 1 })
+  expect(found.truncated).toBe(false)
+})
+
+it("指定起点与完整枚举后筛选一致，涵盖主干和旁路争用低利润预算的情形", async () => {
+  const steps = [
+    step("goal", ["mid", "aux"], 500),
+    step("mid", ["raw", "mix"], 5),
+    step("mid", ["first"], 90),
+    step("first", ["raw"], 40),
+    step("first", ["other"], 2),
+    step("mix", ["ore"], 1),
+    step("aux", ["first"], 4),
+    step("aux", ["ore", "mix"], 60),
+    step("ore", ["raw"], 3),
+    step("ore", ["other"], 30)
+  ]
+  for (const maxPurpleNodes of [2, 3, 4]) {
+    for (const maxII of [0, 1, 2, 3]) {
+      const opts = { ...options, maxPurpleNodes, maxII, target: "goal", maxPaths: 10000 }
+      const all = await searchRoutes(steps, opts)
+      expect(all.truncated).toBe(false)
+      for (const start of ["raw", "other", "first", "mid"]) {
+        const targeted = await searchRoutes(steps, { ...opts, start })
+        for (const mode of ["pre", "post"] as const) {
+          expect(targeted[mode].map(routeShapeKey).sort()).toEqual(all[mode].filter(m => m.startItem === start).map(routeShapeKey).sort())
+        }
+      }
+    }
+  }
+})

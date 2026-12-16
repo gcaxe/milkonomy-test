@@ -93,6 +93,7 @@ export type TaxMode = "pre" | "post"
 const DAY = 86400 * 1e9
 // 只保留两榜各自日利润最高的路线，避免大范围搜索时把全部蓝图留在内存。
 export const RESULT_LIMIT = 5000
+const ATTEMPTS_PER_TURN = 16
 
 function indexStep(step: Step, threshold: number): IndexedStep {
   let cost = step.hiddenCost
@@ -114,6 +115,11 @@ function indexStep(step: Step, threshold: number): IndexedStep {
 interface Part extends RouteNode {
   depth: number
 }
+interface StepIndex<T> {
+  all: Map<string, T[]>
+  high: Map<string, T[]>
+}
+
 interface Consumer {
   entry: IndexedStep
   input: number
@@ -136,9 +142,21 @@ interface Candidate {
   savedTax: number
 }
 
-function* routes(root: IndexedStep, suppliers: Map<string, Supplier[]>, options: SearchOptions, size: number, distance: Map<string, number>) {
+/** 耗尽低利润步数预算后直接查高利润动作索引，保持原有的候选顺序。 */
+function splitIndex<T extends { entry: IndexedStep }>(all: Map<string, T[]>) {
+  const high = new Map<string, T[]>()
+  for (const [hrid, list] of all) {
+    const keep = list.filter(item => !item.entry.low)
+    if (keep.length) high.set(hrid, keep)
+  }
+  return { all, high }
+}
+
+function* routes(root: IndexedStep, suppliers: StepIndex<Supplier>, options: SearchOptions, size: number, minLow: Map<string, number>[]) {
+  let attempts = 0
   const parts: Part[] = [{ step: root.step, actions: 1, depth: 1, consumer: -1, input: -1, output: -1 }]
-  function* grow(totals: Totals, remaining: number, from: number, pin: number, driver: number, savedTax: number): Generator<Candidate> {
+  function* grow(totals: Totals, remaining: number, from: number, pin: number, driver: number, savedTax: number): Generator<Candidate | null> {
+    const allowed = remaining > 0 ? suppliers.all : suppliers.high
     for (let c = from; c < parts.length; c++) {
       if (options.start && c > driver && parts[driver].step.inputs[0].hrid !== options.start) break
       const parent = parts[c]
@@ -153,14 +171,19 @@ function* routes(root: IndexedStep, suppliers: Map<string, Supplier[]>, options:
         if (options.start && c === driver && !isDriver && parent.step.inputs[0].hrid !== options.start) break
         const quantity = parent.actions * input.count
         if (!(quantity > 0)) continue
-        for (const { entry, output } of suppliers.get(input.hrid) ?? []) {
-          if (entry.low > remaining || parts.some(p => p.step === entry.step)) continue
+        for (const { entry, output } of allowed.get(input.hrid) ?? []) {
+          // 连续尝试仍未产出路线时轮换到其他末端，不扣搜索预算，并允许外层响应取消。
+          if (++attempts >= ATTEMPTS_PER_TURN) {
+            attempts = 0
+            yield null
+          }
+          if (parts.some(p => p.step === entry.step)) continue
           const nextDriver = isDriver ? parts.length : driver
           const startHrid = isDriver ? entry.step.inputs[0].hrid : parts[driver].step.inputs[0].hrid
-          const distanceLeft = distance.get(startHrid) ?? Infinity
-          if (options.start && (distanceLeft + (isDriver ? parent.depth + 1 : parts[driver].depth) > options.maxPurpleNodes
-            || parts.length + 1 + distanceLeft > size)) {
-            continue
+          if (options.start) {
+            const depth = isDriver ? parent.depth + 1 : parts[driver].depth
+            const left = Math.min(options.maxPurpleNodes - depth, size - parts.length - 1)
+            if ((minLow[left].get(startHrid) ?? Infinity) > remaining - entry.low) continue
           }
           const product = entry.step.outputs[output]
           const actions = quantity / product.count
@@ -174,6 +197,7 @@ function* routes(root: IndexedStep, suppliers: Map<string, Supplier[]>, options:
           parts.push({ step: entry.step, actions, depth: parent.depth + 1, consumer: c, input: i, output })
           const saved = savedTax + product.tax * quantity
           if ((parts.length === size || (size === Infinity && parts.length >= 4)) && (!options.start || startHrid === options.start)) {
+            attempts = 0
             yield { parts, totals: next, extra: [], savedTax: saved }
           }
           if (parts.length < size) yield * grow(next, remaining - entry.low, c, i + 1, nextDriver, saved)
@@ -185,48 +209,104 @@ function* routes(root: IndexedStep, suppliers: Map<string, Supplier[]>, options:
   yield * grow(root, options.maxII - root.low, 0, 0, 0, 0)
 }
 
+/** 蓝线已确定所有加工的次数。试连跨分支的彩虹线时也要检查整个图的环和最长路径。 */
+function fitsDepth(parts: Part[], extra: ExtraLink[], limit: number) {
+  const depths: number[] = []
+  function depth(i: number): number {
+    // 正在计算的节点再次被访问，意味着有回路。
+    if (depths[i] != null) return depths[i]
+    depths[i] = Infinity
+    const next = parts[i].consumer
+    let length = next < 0 ? 1 : depth(next) + 1
+    for (const e of extra) {
+      if (e.producer === i) length = Math.max(length, depth(e.consumer) + 1)
+    }
+    depths[i] = length
+    return length
+  }
+  return parts.every((_, i) => depth(i) <= limit)
+}
+
 /**
- * 同一上游有多种产物能供给下游时，第二条连线用蓝图的彩虹节点。
- * 它不改变加工次数，只抵消 min(产量, 消耗)。只连已有蓝色路径的祖先和后代，防止环。
+ * 优先抵消同一加工链上的外购，再查找并行分支和第二个末端。
+ * 彩虹线不改变加工次数，按实际抵消量扣除收入、采购和税。每个引脚至多使用一次。
  */
-function shareMaterials({ parts, totals, savedTax }: Candidate): Candidate | undefined {
+function shareMaterials(base: Candidate, limit: number): Candidate | undefined {
+  const { parts } = base
   let driver = 0
+  // 先收集仍需外购的引脚。平凡掉落、茶等自动供给和驱动原料均不可改线。
+  const occupied: Set<number>[] = parts.map(() => new Set())
   parts.forEach((n, i) => {
     if (n.input === 0 && n.consumer === driver) driver = i
+    if (n.consumer >= 0) occupied[n.consumer].add(n.input)
   })
-  const extra: ExtraLink[] = []
+  for (const e of base.extra) occupied[e.consumer].add(e.input)
+  occupied[driver].add(0)
+  const open = new Map<string, { consumer: number, input: number }[]>()
+  parts.forEach(({ step }, consumer) => {
+    step.inputs.forEach(({ hrid, auto, count }, input) => {
+      if (auto || !(count > 0) || occupied[consumer].has(input)) return
+      const list = open.get(hrid) ?? []
+      list.push({ consumer, input })
+      open.set(hrid, list)
+    })
+  })
+  if (!open.size) return
+  let { totals, savedTax } = base
+  const extra = base.extra.slice()
   for (let producer = 1; producer < parts.length; producer++) {
     const source = parts[producer]
+    if (source.consumer < 0) continue
     for (let output = 0; output < source.step.outputs.length; output++) {
       const product = source.step.outputs[output]
       if (output === source.output || !product.main || product.count <= 0 || product.hrid === "/items/coin") continue
-      let c = source.consumer
-      while (c >= 0) {
-        const dest = parts[c]
-        const i = dest.step.inputs.findIndex(v => !v.auto && v.hrid === product.hrid)
-        if (i >= 0 && !(c === driver && i === 0) && !parts.some(n => n.consumer === c && n.input === i)
-          && !extra.some(e => e.consumer === c && e.input === i)) {
-          const input = dest.step.inputs[i]
-          const demand = input.count * dest.actions
-          const quantity = Math.min(demand, product.count * source.actions)
-          if (quantity > 0 && (input.price >= 0 || quantity >= demand)) {
-            totals = {
-              ...totals,
-              revenue: totals.revenue - product.price * quantity,
-              cost: totals.cost - Math.max(0, input.price) * quantity,
-              tax: totals.tax - product.tax * quantity,
-              missing: totals.missing - Number(input.price < 0)
-            }
-            savedTax += product.tax * quantity
-            extra.push({ producer, output, consumer: c, input: i, rainbow: true })
-            break
-          }
+      const slots = open.get(product.hrid)
+      if (!slots?.length || base.extra.some(e => e.producer === producer && e.output === output)) continue
+      const supply = product.count * source.actions
+      // 原加工链优先，多个同名输入时先接最近的下游。
+      let chosen = -1
+      let shortest = Infinity
+      for (let i = 0; i < slots.length; i++) {
+        const { consumer, input } = slots[i]
+        if (producer === consumer) continue
+        const dest = parts[consumer]
+        const ingredient = dest.step.inputs[input]
+        if (ingredient.price < 0 && supply < dest.actions * ingredient.count) continue
+        let c = source.consumer
+        let distance = 1
+        while (c >= 0 && c !== consumer) {
+          c = parts[c].consumer
+          distance++
         }
-        c = dest.consumer
+        if (c >= 0) {
+          if (distance < shortest) {
+            shortest = distance
+            chosen = i
+          }
+          if (distance === 1) break
+        } else if (chosen < 0) {
+          extra.push({ producer, output, consumer, input, rainbow: true })
+          if (fitsDepth(parts, extra, limit)) chosen = i
+          extra.pop()
+        }
       }
+      if (chosen < 0) continue
+      const { consumer, input } = slots.splice(chosen, 1)[0]
+      const dest = parts[consumer]
+      const ingredient = dest.step.inputs[input]
+      const quantity = Math.min(supply, dest.actions * ingredient.count)
+      totals = {
+        ...totals,
+        revenue: totals.revenue - product.price * quantity,
+        cost: totals.cost - Math.max(0, ingredient.price) * quantity,
+        tax: totals.tax - product.tax * quantity,
+        missing: totals.missing - Number(ingredient.price < 0)
+      }
+      savedTax += product.tax * quantity
+      extra.push({ producer, output, consumer, input, rainbow: true })
     }
   }
-  if (extra.length) return { parts, totals, extra, savedTax }
+  if (extra.length > base.extra.length) return { parts, totals, extra, savedTax }
 }
 
 function primaryTime(parts: Part[], primary?: SearchSkill) {
@@ -238,10 +318,11 @@ function validShare(share: number, options: SearchOptions) {
 }
 
 /** 第二个末端按两榜各自选优，使用同样的资金、货量、主修占比与利润率限制。 */
-function bestBranches(base: Candidate, consumers: Map<string, Consumer[]>, order: Map<Step, number>, options: SearchOptions, indexed: IndexedStep[]): Candidate[] {
+function bestBranches(base: Candidate, consumers: StepIndex<Consumer>, order: Map<Step, number>, options: SearchOptions, indexed: IndexedStep[]): Candidate[] {
   const { parts, totals } = base
   if (totals.missing) return []
   const low = parts.reduce((sum, n) => sum + indexed[order.get(n.step)!].low, 0)
+  const allowed = low < options.maxII ? consumers.all : consumers.high
   let bestPre: Candidate | undefined
   let bestPost: Candidate | undefined
   let preFloor = -Infinity
@@ -255,16 +336,15 @@ function bestBranches(base: Candidate, consumers: Map<string, Consumer[]>, order
       const product = source.step.outputs[output]
       if (!product.main || product.count <= 0 || output === source.output || product.hrid === "/items/coin") continue
       const qty = product.count * source.actions
-      for (const { entry, input } of consumers.get(product.hrid) ?? []) {
+      for (const { entry, input } of allowed.get(product.hrid) ?? []) {
         const step = entry.step
-        if (low + entry.low > options.maxII || parts.some(n => n.step === step)) continue
+        if (parts.some(n => n.step === step)) continue
         // 两个末端都能作为主干时，按固定顺序只保留一种构造。指定起点/成品时保留匹配方向。
         if (!options.start && !options.target && source.consumer === 0 && parts.filter(n => n.consumer === 0).length === 1
           && order.get(step)! < order.get(parts[0].step)!) {
           continue
         }
         const ingredient = step.inputs[input]
-        if (entry.missing > Number(ingredient.price < 0)) continue
         const actions = qty / ingredient.count
         const next = {
           time: totals.time + entry.time * actions,
@@ -403,7 +483,7 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
     order.set(entry.step, order.size)
     if (!entry.step.enhance) {
       entry.step.inputs.forEach(({ hrid, count, auto }, input) => {
-        if (auto || !(count > 0)) return
+        if (auto || !(count > 0) || entry.missing > Number(entry.step.inputs[input].price < 0)) return
         if (!consumers.has(hrid)) consumers.set(hrid, [])
         consumers.get(hrid)!.push({ entry, input })
       })
@@ -430,27 +510,41 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
     list.sort((a, b) => Number(a.entry.step.funcClass === "B") - Number(b.entry.step.funcClass === "B"))
   }
 
-  // 指定起始物品时先沿第一输入向下游标记可达距离，只剪掉步数内必定不可达的分支。
-  const distance = new Map<string, number>()
+  // 给定剩余深度，沿第一输入预计算从起点到每种物品至少要用掉几步低利润动作。
+  // 忽略其他输入与禁止重复的约束，所得为保守下界。允许短而亏损和长而高利的路径并存。
+  const minLow: Map<string, number>[] = []
   if (options.start) {
-    distance.set(options.start, 0)
+    minLow.push(new Map([[options.start, 0]]))
     for (let depth = 1; depth < options.maxPurpleNodes; depth++) {
+      const previous = minLow[depth - 1]
+      const best = new Map(previous)
       for (const [item, list] of suppliers) {
-        if (!distance.has(item) && list.some(s => distance.get(s.entry.step.inputs[0].hrid) === depth - 1)) distance.set(item, depth)
+        let cost = previous.get(item) ?? Infinity
+        if (!cost) continue
+        for (const { entry } of list) {
+          const from = previous.get(entry.step.inputs[0].hrid)
+          if (from == null) continue
+          cost = Math.min(cost, from + entry.low)
+          if (cost === 0) break
+        }
+        if (cost <= options.maxII) best.set(item, cost)
       }
+      minLow.push(best)
     }
   }
 
+  const byOutput = splitIndex(suppliers)
+  const byInput = splitIndex(consumers)
   let searched = 0
   const pre = leaderboard("pre", options)
   const post = leaderboard("post", options)
   const progress = () => ({ searched, pre: pre.count, post: post.count })
   let lastYield = performance.now()
   // 两步和三步轮流探测，避免两步组合耗尽预算。再扩展长链和副产物分支。
-  const activeRoots = roots.filter(({ root }) => !options.start || distance.has(root.step.inputs[0].hrid))
+  const activeRoots = roots.filter(({ root }) => !options.start || (minLow[options.maxPurpleNodes - 1].get(root.step.inputs[0].hrid) ?? Infinity) <= options.maxII - root.low)
   for (const sizes of [[2, 3], [Infinity]]) {
     let active = activeRoots.flatMap(({ root, finalPin }) => sizes.map(size => ({
-      it: routes(root, suppliers, options, size, distance),
+      it: routes(root, byOutput, options, size, minLow),
       finalPin
     })))
     while (active.length) {
@@ -464,12 +558,18 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
         }
         const route = cursor.it.next()
         if (route.done) continue
+        if (!route.value) {
+          next.push(cursor)
+          continue
+        }
         if (!record(route.value, cursor.finalPin)) return finish(true)
         if (options.sharedOutputs && !options.enhance) {
-          const shared = shareMaterials(route.value)
+          const shared = shareMaterials(route.value, options.maxPurpleNodes)
           if (shared && !record(shared, cursor.finalPin)) return finish(true)
-          for (const branch of bestBranches(route.value, consumers, order, options, indexed)) {
+          for (const branch of bestBranches(route.value, byInput, order, options, indexed)) {
             if (!record(branch, cursor.finalPin)) return finish(true)
+            const combined = shareMaterials(branch, options.maxPurpleNodes)
+            if (combined && !record(combined, cursor.finalPin)) return finish(true)
           }
         }
         next.push(cursor)

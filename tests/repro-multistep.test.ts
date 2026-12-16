@@ -752,9 +752,14 @@ it("副产物分支和彩虹共用从搜索到配方码再到蓝图配平的利�
       maxPurpleNodes: 2,
       sharedOutputs: true
     })
-    for (const rainbow of [true, false]) {
-      const row = post.find(r => r.extra.some(e => e.rainbow === rainbow))!
-      expect(row).toBeTruthy()
+    const variants = [
+      post.find(r => r.extra.length && r.extra.every(e => e.rainbow)),
+      post.find(r => r.extra.length && r.extra.every(e => !e.rainbow)),
+      post.find(r => r.extra.some(e => !e.rainbow) && r.extra.some(e => e.rainbow))
+    ]
+    for (const candidate of variants) {
+      expect(candidate).toBeTruthy()
+      const row = candidate!
       const { plan } = evaluateMatch(row, "post")
       expect(plan.rows[0].hrid).toBe(row.startItem)
       const decoded = await decodePlanCode(await encodePlanCode(plan))
