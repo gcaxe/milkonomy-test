@@ -300,3 +300,81 @@ it("外购缺价的中间品仍可自制，但单做对照不能把它当免费�
   expect(post[0].profitPD).toBeGreaterThan(0)
   expect(compareProcessing(post[0], "post")).toMatchObject({ direct: null, difference: null, separate: null, spread: null })
 })
+
+it.each([1000, -1])("第二个末端需要两种副产物，共用后才盈利或可行，外购价 %s", async (price) => {
+  const source = step("x", ["raw"], 10)
+  source.outputs.push(
+    { hrid: "y", count: 1, price: 12, tax: 0.48, main: true },
+    { hrid: "q", count: 1, price: 5, tax: 0.2, main: true }
+  )
+  const combo = step("combo", ["y", "q"], 80)
+  combo.inputs.forEach(i => i.price = price)
+  const steps = [source, step("goal", ["x"], 70), step("plain", ["y"], 40), combo]
+  const opts = { ...options, sharedOutputs: true, target: "goal", maxPurpleNodes: 2, start: "raw", capital: 60, startLimit: 4 }
+  const result = await searchRoutes(steps, opts)
+  for (const mode of ["pre", "post"] as const) {
+    const row = result[mode][0]
+    expect(row.route[2]?.step.mainItemHrid).toBe("combo")
+    expect(row.extra.map(link => link.rainbow)).toEqual([false, true])
+    expect(row.hours).toBeCloseTo(12)
+    expect(row.costPD).toBeCloseTo(80)
+    expect(row.limitedProfitPD).toBeCloseTo(4 * (150 * (mode === "pre" ? 1 : 0.96) - 10))
+    expect(result[mode].some(m => m.route[2]?.step.mainItemHrid === "plain")).toBe(true)
+  }
+  const onlyHigh = await searchRoutes(steps, { ...opts, maxII: 0 })
+  expect(onlyHigh.post.some(m => m.route[2]?.step.mainItemHrid === "combo")).toBe(false)
+})
+
+it("主干缺货时可由共用供料恢复多根分支，产量不足时仍不可入榜", async () => {
+  const source = step("x", ["raw"], 10)
+  source.outputs.push(
+    { hrid: "y", count: 1, price: 12, tax: 0.48, main: true },
+    { hrid: "p", count: 1, price: 5, tax: 0.2, main: true }
+  )
+  const goal = step("goal", ["x", "p"], 70)
+  goal.inputs[1].price = -1
+  const steps = [source, goal, step("branch", ["y"], 80)]
+  const opts = { ...options, sharedOutputs: true, target: "goal", start: "raw", maxPurpleNodes: 2 }
+  const find = async () => (await searchRoutes(steps, opts)).post.find(m => m.route[1].input === 0 && m.extra.length === 2)
+  expect((await find())?.profitPD).toBeCloseTo(8 * (150 * 0.96 - 10))
+  source.outputs[2].count = 0.9
+  expect(await find()).toBeUndefined()
+})
+
+it("多根共用按净采购量选出两榜分支，并随资金变化重新择优", async () => {
+  const source = step("x", ["raw"], 10)
+  source.outputs.push(
+    { hrid: "y", count: 1, price: 12, tax: 0.48, main: true },
+    { hrid: "raw", count: 1, price: 5, tax: 0.2, main: true }
+  )
+  const costly = step("costly", ["y", "raw", "ore"], 200)
+  costly.inputs[2].price = 100
+  const cheap = step("cheap", ["y", "raw"], 99)
+  costly.inputs[0].price = cheap.inputs[0].price = 15
+  const opts = { ...options, target: "goal", start: "raw", startLimit: 8, sharedOutputs: true, maxPurpleNodes: 2 }
+  const steps = [source, step("goal", ["x"], 100), costly, cheap, step("plain", ["y"], 93)]
+  const { pre, post } = await searchRoutes(steps, opts)
+  expect(pre[0].route[2].step.mainItemHrid).toBe("costly")
+  expect(post[0].route[2].step.mainItemHrid).toBe("cheap")
+  for (const row of [pre[0], post[0]]) {
+    expect(row.hours).toBe(24)
+    expect(row.startPD).toBe(8)
+    expect(row.extra).toHaveLength(2)
+  }
+  const capped = await searchRoutes(steps, { ...opts, capital: 80 })
+  expect(capped.pre[0].route[2].step.mainItemHrid).toBe("cheap")
+})
+
+it("原本供主干的副产物改为驱动另一末端时，不得再抵消主干的外购", async () => {
+  const source = step("x", ["raw"], 10)
+  source.outputs.push(
+    { hrid: "y", count: 1, price: 8, tax: 0.32, main: true },
+    { hrid: "z", count: 1, price: 5, tax: 0.2, main: true }
+  )
+  const steps = [source, step("goal", ["x", "y", "z"], 100), step("branch", ["y"], 100)]
+  const { post } = await searchRoutes(steps, { ...options, sharedOutputs: true, target: "goal", start: "raw", maxPurpleNodes: 2 })
+  const match = post.find(m => m.route[1].input === 0 && m.route.length === 3 && m.extra.length > 1)!
+  expect(internalTransfers(match).map(l => l.hrid).sort()).toEqual(["x", "y", "z"])
+  expect(match.costPD).toBeCloseTo(20 * 8)
+  expect(match.profitPD).toBeCloseTo((200 * 0.96 - 20) * 8)
+})
