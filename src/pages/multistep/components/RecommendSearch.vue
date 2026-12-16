@@ -33,6 +33,7 @@ const computing = ref(false)
 const progress = ref<SearchProgress>({ searched: 0, pre: 0, post: 0 })
 const elapsed = ref(0)
 const query = ref("")
+const materialQuery = ref("")
 const products = computed(() => {
   const items = getTradableItemOptions()
   const coin = game.gameData?.itemDetailMap["/items/coin"]
@@ -43,6 +44,10 @@ const products = computed(() => {
     search: [item.label, item.hrid, pinyinOf(item.label)].join(" ").toLowerCase()
   }))
 })
+const materials = computed(() => products.value.filter(p => p.search.includes(materialQuery.value)))
+function filterMaterials(value: string) {
+  materialQuery.value = value.toLowerCase().trim()
+}
 const targets = computed(() => products.value.filter(p => p.search.includes(query.value)))
 function filterTargets(value: string) {
   query.value = value.toLowerCase().trim()
@@ -63,10 +68,12 @@ const options = computed(() => ({
   minDaily: f.minDailyM * 1e6,
   profitRateMin: f.profitRateMin,
   maxPaths: f.pathLimitK * 1000,
+  start: f.start || "",
+  sharedOutputs: f.sharedOutputs,
   target: f.target || "",
   excludeEquipment: f.excludeEquipment,
   excludeCharms: f.excludeCharms,
-  excludeItems: f.excludeItems.filter(Boolean)
+  excludeItems: f.excludeItems.filter(hrid => hrid && hrid !== f.start)
 }))
 const valid = computed(() => [f.thresholdM, f.maxII, f.maxPurpleNodes, f.minDailyM, f.profitRateMin, f.pathLimitK].every(Number.isFinite))
 const key = computed(() => JSON.stringify([
@@ -146,6 +153,9 @@ async function start() {
         <span class="hint">{{ mode === 'pre' ? t('按保留产物估值，不扣市场税') : t('按出售产物估值，金币免税') }}</span>
       </div>
       <el-form class="fields" label-position="top" :disabled="computing" @submit.prevent="start">
+        <el-form-item :label="t('起始物品')">
+          <el-select-v2 v-model="f.start" :options="materials" clearable filterable :filter-method="filterMaterials" :placeholder="t('不限，可输入名称或拼音')" @visible-change="filterMaterials('')" />
+        </el-form-item>
         <el-form-item :label="t('目标产物')">
           <el-select-v2 v-model="f.target" :options="targets" clearable filterable :filter-method="filterTargets" :placeholder="t('不限，可输入名称或拼音')" @visible-change="filterTargets('')" />
         </el-form-item>
@@ -171,6 +181,9 @@ async function start() {
         </el-form-item>
       </el-form>
       <div class="toolbar">
+        <el-checkbox v-model="f.sharedOutputs" :disabled="computing">
+          {{ t('搜索副产物分支与共用原料') }}
+        </el-checkbox>
         <el-checkbox v-model="f.excludeEquipment" :disabled="computing">
           {{ t('排除装备') }}
         </el-checkbox>
@@ -191,6 +204,9 @@ async function start() {
           · {{ t('税前') }} {{ stats.pre.toLocaleString() }} · {{ t('税后') }} {{ stats.post.toLocaleString() }}
         </span>
         <span v-else-if="store.run" class="hint">{{ t('条件或行情已变化，请重新计算') }}</span>
+      </div>
+      <div v-if="f.start && f.excludeItems.includes(f.start)" class="hint mt-2">
+        {{ t('指定的起始物品本轮允许使用，已保存的排除清单不变。') }}
       </div>
       <el-progress v-if="computing" class="mt-3" :percentage="Math.floor(progress.searched / options.maxPaths * 100)" :show-text="false" />
       <div v-else-if="run" class="hint mt-2">
@@ -221,8 +237,14 @@ async function start() {
 .fields {
   margin-top: 18px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
   column-gap: 16px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  @media (max-width: 1100px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  @media (max-width: 460px) {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .el-input-number {
     width: 100%;
   }

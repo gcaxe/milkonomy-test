@@ -102,6 +102,7 @@ export function buildPlan(match: Match, mode: TaxMode): MultistepPlan {
     const id = `f${index}`
     nodes.push({ id, kind: "func", hrid: "", funcClass, mainItemHrid, actionHrid, catalystRank, x: 0, y: 0 })
     step.inputs.forEach(({ hrid }, i) => {
+      if (match.extra.some(e => e.consumer === index && e.input === i)) return
       const supplier = match.route.findIndex(n => n.consumer === index && n.input === i)
       if (supplier >= 0) {
         build(supplier)
@@ -114,23 +115,26 @@ export function buildPlan(match: Match, mode: TaxMode): MultistepPlan {
     })
     step.outputs.forEach(({ hrid }, i) => {
       const nodeId = `v${index}-${i}`
-      const supplies = consumer >= 0 && i === output
+      const extra = match.extra.find(e => e.producer === index && e.output === i)
+      const supplies = !!extra || (consumer >= 0 && i === output)
       nodes.push({
         id: nodeId,
         kind: "var",
-        varKind: supplies ? "blue" : "green",
+        varKind: extra?.rainbow ? "rainbow" : supplies ? "blue" : "green",
         hrid,
         level: 0,
         createdBy: supplies ? undefined : id,
-        sellMode: supplies ? undefined : mode === "pre" || hrid === COIN_HRID ? "keep" : "sell",
+        sellMode: supplies && !extra?.rainbow ? undefined : mode === "pre" || hrid === COIN_HRID ? "keep" : "sell",
         x: 0,
         y: 0
       })
       wire(`${id}:out:${pin(i)}`, `${nodeId}:in:main`)
-      if (supplies) wire(`${nodeId}:out:main`, `f${consumer}:in:${pin(input)}`)
+      if (supplies) wire(`${nodeId}:out:main`, `f${extra?.consumer ?? consumer}:in:${pin(extra?.input ?? input)}`)
     })
   }
-  build(0)
+  match.route.forEach((n, i) => {
+    if (n.consumer < 0) build(i)
+  })
   return { name: "", nodes, wires, rows, savedAt: Date.now() }
 }
 

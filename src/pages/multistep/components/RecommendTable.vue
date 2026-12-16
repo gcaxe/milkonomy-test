@@ -100,6 +100,9 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
       <el-table-column :label="t('步数')" width="60" align="center">
         <template #default="{ row }">
           {{ row.route.length }}
+          <el-tag v-if="row.extra.length" size="small">
+            {{ row.extra[0].rainbow ? t('共用') : t('分支') }}
+          </el-tag>
         </template>
       </el-table-column>
       <el-table-column v-for="[prop, label] in columns" :key="prop" :prop="prop" :label="t(label)" align="right" min-width="114" sortable="custom">

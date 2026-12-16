@@ -23,6 +23,8 @@ export interface BalanceResult {
   funcInfo: Map<string, { actions: number, timeCostPerBatch: number, hiddenCost: number }>
   /** 每节点计算结果（展示在节点上） */
   nodeInfo: Map<string, NodeCalcResult>
+  /** 对外产量，保留配平原始精度，彩虹节点只记盈余。 */
+  outputQuantities: Map<string, number>
   /** 单批处理耗时（ns） */
   totalTime: number
   /** 单批成本 */
@@ -195,6 +197,7 @@ interface PassResult {
 export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: UpupItemRow[]): BalanceResult {
   const nodeMap = new Map(nodes.map(n => [n.id, n]))
   const nodeInfo = new Map<string, NodeCalcResult>()
+  const outputQuantities = new Map<string, number>()
   const funcInfo = new Map<string, { actions: number, timeCostPerBatch: number, hiddenCost: number }>()
   // buffs 由 player API 的 watcher（gameData / playerStore.config 变化）自动重建，与首页同源
   let noListing = false
@@ -209,6 +212,7 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     driver: null,
     funcInfo,
     nodeInfo,
+    outputQuantities,
     totalTime: 0,
     totalCost: 0,
     startItemCost: 0,
@@ -390,13 +394,14 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
         // 来自背包：按所选买入侧价格 ×（1-税率）计价（左价/左价-/右价/右价+；市场价格不做换算）
         price = price * SELL_TAX_FACTOR
       }
-      const cost = q * price
+      const cost = q * Math.max(0, price)
       redUnitPrice.set(v.id, price)
       totalCost += cost
       if (v.id === driverNode.id) startItemCost = cost
     }
     // 绿色叶子计入税后收入：单价取生产计算器条目的价格（按 pin 索引对应，点金金币 = 卖价×5×bulk 等特例靠它）
     if (v.varKind === "green" && v.hrid) {
+      outputQuantities.set(v.id, q)
       const producerWire = wires.find(w => w.toPinId === `${v.id}:in:main`)
       const producer = producerWire ? nodeMap.get(producerWire.fromPinId.split(":")[0]) : undefined
       const fa = producer && funcActions.get(producer.id)
@@ -422,21 +427,25 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     const blue = Math.min(prod, cons)
     const level = v.level ?? 0
     v.count = Math.round(blue * 1000) / 1000
-    v.greenPart = Math.round(Math.max(0, prod - cons) * 1000) / 1000
-    v.redPart = Math.round(Math.max(0, cons - prod) * 1000) / 1000
+    // 只对展示数量取整，稀有掉落乘以市场高价时，提前舍入会显著改变整链利润。
+    const surplus = Math.max(0, prod - cons)
+    const deficit = Math.max(0, cons - prod)
+    outputQuantities.set(v.id, surplus)
+    v.greenPart = Math.round(surplus * 1000) / 1000
+    v.redPart = Math.round(deficit * 1000) / 1000
     let pre = 0
     let after = 0
     let redCost = 0
-    if (v.greenPart > 0) {
+    if (surplus > 0) {
       const price = usedPrice(v.hrid, level, "bid")
-      pre = price < 0 ? 0 : v.greenPart * price
+      pre = price < 0 ? 0 : surplus * price
       after = (v.hrid === COIN_HRID || v.sellMode === "keep") ? pre : pre * SELL_TAX_FACTOR
       income += after
       taxTotal += pre - after
     }
-    if (v.redPart > 0) {
+    if (deficit > 0) {
       const buy = usedPrice(v.hrid, level, "ask")
-      redCost = v.redPart * (buy < 0 ? 0 : buy)
+      redCost = deficit * (buy < 0 ? 0 : buy)
       totalCost += redCost
     }
     nodeInfo.set(v.id, {
@@ -447,6 +456,14 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
       tax: pre - after,
       afterTaxIncome: after
     })
+  }
+
+  // 只按内部实际交付量在两端记等额收入/投入，差额按节点已经结算的买卖价入账。
+  function transferValue(node: GraphNode) {
+    const qty = node.varKind === "rainbow"
+      ? Math.min(rainbowProduced.get(node.id) ?? 0, rainbowConsumed.get(node.id) ?? 0)
+      : nodeQ.get(node.id) ?? 0
+    return qty * Math.max(0, multistepPrice(node.hrid, node.level ?? 0, "bid"))
   }
 
   for (const [funcId, fa] of funcActions) {
@@ -470,26 +487,17 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
         if (unit == null || unit < 0) continue
         chainInputCost += qty * unit
       } else {
-        // 蓝/彩虹中间品：按 bid 内部转移，不计税
-        const price = usedPrice(src.hrid, src.level ?? entry.level ?? 0, "bid")
-        if (price < 0) continue
-        chainInputCost += qty * price
+        const totalDemand = src.varKind === "rainbow" ? rainbowConsumed.get(src.id) : nodeQ.get(src.id)
+        if (totalDemand && totalDemand > 0) {
+          chainInputCost += (transferValue(src) + (nodeInfo.get(src.id)?.extraCost ?? 0)) * qty / totalDemand
+        }
       }
     }
     for (const ow of wires.filter(x => x.fromPinId.startsWith(`${func.id}:`))) {
       const tgt = nodeMap.get(ow.toPinId.split(":")[0])
       if (!tgt || tgt.kind !== "var" || !tgt.hrid) continue
-      const idx = recipe.outputEntryIdx[pinIndexOf(ow.fromPinId)]
-      const entry = idx >= 0 ? recipe.outputs[idx] : undefined
-      if (!entry) continue
-      const qty = actions * entry.count * (entry.rate || 1) * recipe.successRate
-      let price = usedPrice(tgt.hrid, entry.level ?? tgt.level ?? 0, "bid")
-      // 金币等特例价格由生产计算器给出（点金 = 售价×5×bulk），不能直接用 getPriceOf(coin)=1
-      const calcPrice = recipe.calc?.productListWithPrice[idx]?.price
-      if (calcPrice != null && calcPrice >= 0) price = calcPrice
-      if (price < 0) continue
-      const tax = (tgt.hrid === COIN_HRID || tgt.sellMode === "keep") ? 1 : SELL_TAX_FACTOR
-      chainRevenue += qty * price * tax
+      if (tgt.varKind === "blue" || tgt.varKind === "rainbow") chainRevenue += transferValue(tgt)
+      chainRevenue += nodeInfo.get(tgt.id)?.afterTaxIncome ?? 0
     }
     chainValues.set(funcId, { revenue: chainRevenue, input: chainInputCost })
     // 隐藏输入（金币/茶/自动供给）= 配方输入中没有变量连线的条目（按 pin→条目索引判定）
@@ -565,13 +573,13 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     const calc = fa.recipe.calc
     if (calc) {
       const success = calc.successRate
-      standaloneRevenue = success * calc.productListWithPrice.reduce((acc, p) => {
-        const price = p.price < 0 ? 0 : p.price
+      standaloneRevenue = fa.actions * success * calc.productListWithPrice.reduce((acc, p) => {
+        const price = Math.max(0, multistepPrice(p.hrid, p.level ?? 0, "bid", p.price))
         const tax = p.hrid === COIN_HRID ? 1 : SELL_TAX_FACTOR
-        return acc + p.count * (p.rate || 1) * price * tax
+        return acc + p.count * (p.rate ?? 1) * price * tax
       }, 0)
-      standaloneCost = calc.ingredientListWithPrice.reduce((acc, i) => {
-        const price = i.price < 0 ? 0 : i.price
+      standaloneCost = fa.actions * calc.ingredientListWithPrice.reduce((acc, i) => {
+        const price = Math.max(0, multistepPrice(i.hrid, i.level ?? 0, "ask", i.price))
         return acc + i.count * price
       }, 0)
       standaloneProfit = standaloneRevenue - standaloneCost
@@ -629,6 +637,7 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     driver,
     funcInfo,
     nodeInfo,
+    outputQuantities,
     totalTime,
     totalCost,
     startItemCost,

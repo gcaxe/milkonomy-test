@@ -701,3 +701,66 @@ it("排除物品：被排除的物品不作为原料进入多步路线（task13-
   }
   console.log(`[排除物品] 排除太阳石后 ${results.length} 条结果均不以太阳石为原料`)
 }, 600000)
+
+it("4% 税：紫催太阳石→制造贤者之石碎片→紫催转化，按 10 万预算仍能命中亏损中间步", async () => {
+  const { balanceAndMutate } = await boot()
+  const { searchChains, evaluateMatch } = await import("@/pages/multistep/utils/recommend")
+  const { dailyOutputs } = await import("@/pages/multistep/utils/outputs")
+  const { post } = await searchChains({ ...searchDefaults, threshold: 70e6, maxII: 2, maxPaths: 100000, sharedOutputs: true })
+  const row = post.find(({ route }) => route.length === 3
+    && route[0].step.mainItemHrid === "/items/crushed_philosophers_stone"
+    && route[0].step.actionHrid.endsWith("/transmute") && route[0].step.catalystRank === 1
+    && route[1].step.actionHrid === "/actions/crafting/crushed_philosophers_stone"
+    && route[2].step.mainItemHrid === "/items/sunstone"
+    && route[2].step.actionHrid.endsWith("/transmute") && route[2].step.catalystRank === 1)!
+  expect(row).toBeTruthy()
+  expect(row.savedTaxPD).toBeGreaterThan(0)
+  const { plan, result } = evaluateMatch(row, "post")
+  expect(row.profitPD).toBeCloseTo(result.dailyProfit!, 2)
+  expect(result.steps.find(s => s.funcId === "f1")!.standaloneDailyProfit).toBeLessThan(0)
+  expect(result.steps.reduce((sum, s) => sum + s.chainContributionDaily!, 0)).toBeCloseTo(row.profitPD, 2)
+  const outputs = dailyOutputs(plan, result)
+  expect(outputs.slice(0, 2).map(r => r.hrid)).toEqual(["/items/mirror_of_protection", "/items/star_fragment"])
+  expect(outputs.filter(r => r.hrid === "/items/star_fragment")).toHaveLength(1)
+  expect(outputs.reduce((sum, r) => sum + r.revenueDay, 0)).toBeCloseTo(row.costPD + row.profitPD, 2)
+  plan.rows[0].count *= 137
+  const larger = balanceAndMutate(plan.nodes, plan.wires, plan.rows)
+  expect(larger.dailyProfit).toBeCloseTo(result.dailyProfit!, 2)
+  for (const s of result.steps) {
+    expect(larger.steps.find(n => n.funcId === s.funcId)!.standaloneDailyProfit).toBeCloseTo(s.standaloneDailyProfit!, 2)
+  }
+}, 600000)
+
+it("副产物分支和彩虹共用从搜索到配方码再到蓝图配平的利润一致", async () => {
+  const { priceStore, balanceAndMutate } = await boot()
+  const { searchChains, evaluateMatch } = await import("@/pages/multistep/utils/recommend")
+  const { encodePlanCode, decodePlanCode } = await import("@/pages/multistep/utils/planCode")
+  const { nextTick } = await import("vue")
+  const target = "/items/catalyst_of_coinification"
+  priceStore.setPrice({ hrid: target, bid: { manual: true, manualPrice: 5000000 } })
+  try {
+    await nextTick()
+    const { post } = await searchChains({
+      ...searchDefaults,
+      target,
+      start: "/items/alchemy_essence",
+      maxPaths: 1000,
+      maxII: 3,
+      maxPurpleNodes: 2,
+      sharedOutputs: true
+    })
+    for (const rainbow of [true, false]) {
+      const row = post.find(r => r.extra.some(e => e.rainbow === rainbow))!
+      expect(row).toBeTruthy()
+      const { plan } = evaluateMatch(row, "post")
+      expect(plan.rows[0].hrid).toBe(row.startItem)
+      const decoded = await decodePlanCode(await encodePlanCode(plan))
+      const result = balanceAndMutate(decoded.nodes, decoded.wires, decoded.rows)
+      expect(result.steps).toHaveLength(row.route.length)
+      expect(result.dailyProfit).toBeCloseTo(row.profitPD, 2)
+      expect(result.steps.reduce((sum, s) => sum + s.chainContributionDaily!, 0)).toBeCloseTo(row.profitPD, 2)
+    }
+  } finally {
+    priceStore.deletePrice({ hrid: target })
+  }
+}, 600000)

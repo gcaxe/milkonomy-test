@@ -7,6 +7,7 @@ import { useRouter } from "vue-router"
 import { getItemDetailOf } from "@/common/apis/game"
 import { getTrans } from "@/locales"
 import { useMultistepRecommendStore } from "@/pinia/stores/multistep"
+import { dailyOutputs } from "../utils/outputs"
 import { encodePlanCode } from "../utils/planCode"
 import { evaluateMatch } from "../utils/recommend"
 import TimeSharePanel from "./TimeSharePanel.vue"
@@ -16,6 +17,7 @@ const { t } = useI18n()
 const router = useRouter()
 const store = useMultistepRecommendStore()
 const detail = computed(() => evaluateMatch(props.row, props.mode))
+const outputs = computed(() => dailyOutputs(detail.value.plan, detail.value.result))
 const codes = ref<string[]>([])
 const failed = ref(false)
 const labels = ["税前配方码", "税后配方码"]
@@ -59,9 +61,19 @@ async function copyCode(code: string) {
       <span>{{ t('税前日利润') }} {{ Format.money(row.profitPD + (mode === 'post' ? row.taxPD : 0)) }}</span>
       <span>{{ t('市场税 / 天') }} {{ Format.money(row.taxPD) }}</span>
       <span>{{ t('税后日利润') }} {{ Format.money(row.profitPD - (mode === 'pre' ? row.taxPD : 0)) }}</span>
+      <span>{{ t('中间品省税 / 天') }} {{ Format.money(row.savedTaxPD) }}</span>
       <el-button size="small" type="primary" plain @click="checkup">
         {{ t('多步路线体检') }}
       </el-button>
+    </div>
+    <div class="overview">
+      <strong>{{ t('主要产物日收入或估值') }}</strong>
+      <span v-for="item in outputs.slice(0, 5)" :key="item.hrid">
+        {{ getTrans(getItemDetailOf(item.hrid).name) }} {{ Format.money(item.revenueDay) }}
+      </span>
+    </div>
+    <div class="overview">
+      <small>{{ t('省税按链内自用数量和卖价估算，已计入路线收益，不可重复相加。') }}</small>
     </div>
     <TimeSharePanel :steps="detail.result.steps" />
     <div v-if="failed">

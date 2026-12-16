@@ -733,5 +733,23 @@ export default {
   "被排除的物品不会作为原料进入多步路线": "Excluded items cannot be used as ingredients.",
   "存在无挂单物品，请核对自定义价格和实际成交情况": "Missing listings. Check custom prices and actual availability.",
   "配方未能完整配平，请检查原料数量与连线": "Could not balance all steps. Check quantities and connections.",
-  "多步配方搜索说明": "A search builds both rankings. Daily profit and profit rate filters apply separately to each. M means one million coins.\nThe cutoff counts steps with low pre-tax daily profit, including losses. The allowance applies to the entire route.\nSearch checks two-step routes first. Choose a target to focus on one output, including primary transmutation and decomposition drops.\nThe first ingredient drives the blueprint. Expand a row for time shares, tax and both codes. Unit profit is per target item or successful coinification."
+  "多步配方搜索说明": "A search builds both rankings. Daily profit and profit rate filters apply separately to each. M means one million coins.\nThe cutoff counts steps with low pre-tax daily profit, including losses. The allowance applies to the entire route.\nSearch checks two- and three-step routes first. Choose a target to focus on one output, including primary transmutation and decomposition drops.\nThe first ingredient drives the blueprint. Expand a row for time shares, tax and both codes. Unit profit is per target item or successful coinification.",
+  // 多步配方搜索
+  "搜索副产物分支与共用原料": "Include branching and shared materials",
+  "指定的起始物品本轮允许使用，已保存的排除清单不变。": "Your selected first ingredient overrides its exclusion for this search only.",
+  "中间品省税 / 天": "Tax avoided / day",
+  "主要产物日收入或估值": "Top outputs by daily value",
+  "省税按链内自用数量和卖价估算，已计入路线收益，不可重复相加。": "Tax savings use the sell price of items consumed internally and are already reflected in the profit.",
+  "共用": "Shared",
+  "金币免税": "Tax-free coins",
+  "近期零成交": "No recent trades",
+  "售价压力测试": "Price stress test",
+  "非金币产物估值下跌（%）": "Non-coin output price drop (%)",
+  "调整后日利润": "Adjusted daily profit",
+  "保本跌幅": "Break-even price drop",
+  "假设原料成本、工时和税率不变，所有非金币产物（含保留）按相同比例降价。": "All non-coin outputs, including items kept, fall by the same percentage. Input costs, time and tax rate stay constant.",
+  "日收入或保留估值": "Daily sales or retained value",
+  "已拆分的步骤中未发现满负荷亏损。": "No individual losses found among the evaluated steps.",
+  "中间品内部转移免税，出售时扣税，金币和保留产物免税。差额按实际买卖量结算。": "Internal transfers, coins and retained outputs are tax free. Only actual sales are taxed.",
+  "折算日贡献等于满负荷日利润乘以时间占比。整条路线的日利润请看链内口径。": "Weighted contribution is standalone daily profit times time share. Use the chain view for total profit."
 }

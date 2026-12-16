@@ -93,3 +93,35 @@ it("无结果也报告进度，取消时不发布部分榜单", async () => {
   controller.abort()
   await expect(searchRoutes([], options, undefined, controller.signal)).rejects.toMatchObject({ name: "AbortError" })
 })
+
+it("起点和目标限制搜索范围，低利润中间步不会被提前剪掉", async () => {
+  const steps = [step("middle", ["raw"], 1), step("final", ["middle"], 200), step("raw", ["other"], 20)]
+  const { post, stats } = await searchRoutes(steps, { ...options, start: "raw", target: "final", maxII: 1 })
+  expect(stats.searched).toBe(1)
+  expect(post[0]).toMatchObject({ startItem: "raw", finalItem: "final" })
+  expect(post[0].savedTaxPD).toBeCloseTo(0.48)
+})
+
+it("多产物加工可驱动两个末端，副产物被消耗后不再计入卖出收入", async () => {
+  const upstream = step("x", ["raw"], 30)
+  upstream.outputs.push({ hrid: "y", count: 2, price: 12, tax: 0.48, main: true })
+  const steps = [upstream, step("a", ["x"], 110), step("b", ["y"], 70)]
+  const { post } = await searchRoutes(steps, { ...options, sharedOutputs: true, maxPurpleNodes: 2 })
+  const branches = post.filter(m => m.extra.length)
+  expect(branches).toHaveLength(1)
+  const m = branches[0]
+  expect(m.route.filter(n => n.consumer < 0)).toHaveLength(2)
+  expect(m.extra[0].rainbow).toBe(false)
+  expect(m.profitPD).toBeCloseTo(((110 + 70 * 2) * 0.96 - 10) * 6)
+  expect(m.savedTaxPD).toBeCloseTo((30 + 12 * 2) * 0.04 * 6)
+})
+
+it.each([0.25, 2])("共用产物仅抵消蓝色流量，剩余按差额买卖，产量 %s", async (count) => {
+  const source = step("x", ["raw"], 30)
+  source.outputs.push({ hrid: "y", count, price: 5, tax: 0.2, main: true })
+  const end = step("end", ["x", "y"], 100)
+  const { post } = await searchRoutes([source, end], { ...options, sharedOutputs: true })
+  const match = post.find(m => m.extra.some(e => e.rainbow))!
+  expect(match.costPD).toBeCloseTo((10 + 10 * Math.max(0, 1 - count)) * 12)
+  expect(match.profitPD).toBeCloseTo((100 + 5 * Math.max(0, count - 1)) * 0.96 * 12 - match.costPD)
+})
