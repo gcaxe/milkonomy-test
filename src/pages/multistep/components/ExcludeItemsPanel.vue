@@ -10,7 +10,7 @@ import { getTradableItemOptions } from "../utils/items"
  * 被排除的物品不会作为原料进入多步路线。行 UI 与多步蓝图起始物品行一致，
  * 但只有：拖动排序 + 物品选择（支持拼音搜索）+ 删除，没有数量与「查看节点」。
  */
-const props = defineProps<{ modelValue: string[] }>()
+const props = defineProps<{ modelValue: string[], disabled?: boolean }>()
 const emit = defineEmits<{ (e: "update:modelValue", v: string[]): void }>()
 
 const { t } = useI18n()
@@ -86,7 +86,7 @@ function onDragEnd() {
     >
       <el-icon
         class="drag-handle"
-        draggable="true"
+        :draggable="!disabled"
         :title="t('拖动排序')"
         @dragstart="onDragStart(index)"
         @dragend="onDragEnd"
@@ -95,6 +95,7 @@ function onDragEnd() {
       </el-icon>
       <ItemIcon v-if="hrid" :hrid="hrid" :width="24" :height="24" />
       <el-select
+        :disabled="disabled"
         :model-value="hrid || undefined"
         :placeholder="t('请选择物品')"
         filterable
@@ -109,9 +110,9 @@ function onDragEnd() {
           </div>
         </el-option>
       </el-select>
-      <el-button :icon="Delete" plain @click="removeRow(index)" />
+      <el-button :disabled="disabled" :icon="Delete" plain @click="removeRow(index)" />
     </div>
-    <el-button :icon="Plus" plain class="add" @click="addRow">
+    <el-button :disabled="disabled" :icon="Plus" plain class="add" @click="addRow">
       {{ t('添加排除物品') }}
     </el-button>
   </el-card>

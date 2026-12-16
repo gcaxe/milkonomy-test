@@ -492,14 +492,33 @@ it("彩虹判定：已存在共享祖先/后代的蓝节点时，新的绿红合
   console.log("[彩虹判定] 挤奶精华=蓝节点，采摘精华=彩虹节点（共享祖先转化+后代制造）")
 }, 600000)
 
+const searchDefaults = {
+  threshold: 1_000_000,
+  maxII: 0,
+  maxPurpleNodes: 7,
+  profitRateMin: 0,
+  excludeEquipment: true,
+  excludeCharms: true,
+  minDaily: 0,
+  maxPaths: 20,
+  excludeItems: []
+}
+
+async function searchPlans(options: Partial<import("@/pages/multistep/utils/routeSearch").SearchOptions> = {}) {
+  const { searchChains, evaluateMatch } = await import("@/pages/multistep/utils/recommend")
+  const { pre } = await searchChains({ ...searchDefaults, ...options })
+  return pre.map((row) => {
+    const { plan, result } = evaluateMatch(row, "pre")
+    expect(result.dailyProfit).toBeCloseTo(row.profitPD, 2)
+    expect(result.profitRate).toBeCloseTo(row.profitRate, 7)
+    return { ...row, plan, steps: result.steps }
+  })
+}
+
 it("税前多步配方推荐引擎：搜索+评估多步链（task11）", async () => {
   await boot()
-  const { searchChains } = await import("@/pages/multistep/utils/recommend")
   const start = Date.now()
-  const results = await searchChains(
-    { threshold: 1_000_000, maxII: 0, maxPurpleNodes: 7, profitRateMin: 0, excludeEquipment: true, excludeCharms: true },
-    20
-  )
+  const results = await searchPlans({ maxPaths: 20 })
   console.log(`[推荐] 搜索到 ${results.length} 条多步配方，耗时 ${((Date.now() - start) / 1000).toFixed(1)}s`)
   expect(results.length).toBeGreaterThan(0)
   for (const r of results.slice(0, 5)) {
@@ -507,7 +526,7 @@ it("税前多步配方推荐引擎：搜索+评估多步链（task11）", async 
     expect(Number.isFinite(r.profitRate)).toBe(true)
     expect(Number.isFinite(r.profitPerUnit)).toBe(true)
     expect(r.plan.nodes.length).toBeGreaterThan(0)
-    expect(r.steps.length).toBeGreaterThan(0)
+    expect(r.steps.length).toBeGreaterThanOrEqual(2)
     console.log(`  ${r.startItem.split("/").pop()} -> ${r.finalItem.split("/").pop()} 日利润=${r.profitPD.toFixed(0)} 利润率=${(r.profitRate * 100).toFixed(1)}%`)
   }
   // 结果按日利润降序
@@ -516,71 +535,58 @@ it("税前多步配方推荐引擎：搜索+评估多步链（task11）", async 
   }
 }, 600000)
 
-it("税后重算：从 store 取出结果再配平不报错（task12-2 诊断）", async () => {
-  await boot()
-  const { searchChains } = await import("@/pages/multistep/utils/recommend")
-  const { balanceAndMutate } = await import("@/pages/multistep/utils/balance")
-  const { pinia } = await import("@/pinia")
-  const { setActivePinia } = await import("pinia")
+it("税后结果从 store 读取后与蓝图配平一致，不依赖税前结果顺序", async () => {
+  const { balanceAndMutate } = await boot()
+  const { searchChains, evaluateMatch } = await import("@/pages/multistep/utils/recommend")
   const { useMultistepRecommendStore } = await import("@/pinia/stores/multistep")
-  setActivePinia(pinia)
-  const store = useMultistepRecommendStore(pinia)
-
-  const results = await searchChains({ threshold: 1_000_000, maxII: 0, maxPurpleNodes: 7, profitRateMin: 0, excludeEquipment: true, excludeCharms: true }, 5)
-  store.setPreTax({ configJson: "{}", buyStatus: "ASK" as any, sellStatus: "BID" as any, at: 0 }, results.map(r => ({ ...r, code: "x", postCode: "y" })))
-  const row = store.preTax![0]
-  // 模拟税后页的克隆方式（structuredClone vs JSON 深拷贝）
-  try {
-    const c1 = structuredClone(row.plan)
-    const r1 = balanceAndMutate(c1.nodes, c1.wires, c1.rows)
-    console.log("[诊断] structuredClone 可克隆且配平 driver=", r1.driver?.id)
-  } catch (e) {
-    console.log("[诊断] structuredClone 失败:", (e as Error).message)
+  const store = useMultistepRecommendStore()
+  const result = await searchChains({ ...searchDefaults, maxII: 2, maxPaths: 2000 })
+  store.run = { key: "test", elapsed: 0, result }
+  expect(store.run.result.post.length).toBeGreaterThan(0)
+  for (const row of store.run.result.post.slice(0, 20)) {
+    const { plan } = evaluateMatch(row, "post")
+    const clone = structuredClone(plan)
+    const balanced = balanceAndMutate(clone.nodes, clone.wires, clone.rows)
+    expect(balanced.driver).toBeTruthy()
+    expect(balanced.dailyProfit).toBeCloseTo(row.profitPD, 2)
+    expect(balanced.profitRate).toBeCloseTo(row.profitRate, 7)
+    expect(balanced.tax * 86400e9 / balanced.totalTime).toBeCloseTo(row.taxPD, 2)
+    expect(evaluateMatch(row, "pre").result.dailyProfit).toBeCloseTo(row.profitPD + row.taxPD, 2)
   }
-  const c2 = JSON.parse(JSON.stringify(row.plan))
-  const r2 = balanceAndMutate(c2.nodes, c2.wires, c2.rows)
-  console.log("[诊断] JSON 克隆配平 driver=", r2.driver?.id, "利润=", r2.hourlyProfit?.toFixed(0))
-  expect(r2.driver).toBeTruthy()
 }, 600000)
 
 it("搜索能找到贤者之石链的组成步骤，且盈利链可被命中（task12-5）", async () => {
   await boot()
-  const { collectSingleSteps, searchChains } = await import("@/pages/multistep/utils/recommend")
-  const steps = collectSingleSteps()
+  const { collectSingleSteps } = await import("@/pages/multistep/utils/recommend")
+  const steps = await collectSingleSteps(searchDefaults)
   // 用户例子「太阳石普通催化剂转化→贤者之石→贤者之石普通催化剂转化」的组成步骤都在单步库中：
-  // 测试环境市场快照下该链为负利润（用户线上 +139M 满足阈值），按任务规则属于死端垃圾会被剪枝；
+  // 测试环境市场快照下该链为负利润。
   // 用户线上数据下两步均为 I 类即可被搜索到。
   const philTrans = steps.find(s => s.funcClass === "B" && s.mainItemHrid === "/items/philosophers_stone" && s.actionHrid.endsWith("/transmute") && s.catalystRank === 1)
   const sunTrans = steps.find(s => s.funcClass === "B" && s.mainItemHrid === "/items/sunstone" && s.actionHrid.endsWith("/transmute") && s.catalystRank === 1)
   expect(philTrans).toBeTruthy()
   expect(sunTrans).toBeTruthy()
-  expect(philTrans!.products).toContain("/items/star_fragment")
-  expect(sunTrans!.products).toContain("/items/philosophers_stone")
+  expect(philTrans!.outputs.filter(o => o.main).map(o => o.hrid)).toContain("/items/star_fragment")
+  expect(sunTrans!.outputs.filter(o => o.main).map(o => o.hrid)).toContain("/items/philosophers_stone")
 
   // 用测试环境中真实盈利的链验证搜索结果完整可命中
   const start = Date.now()
-  const results = await searchChains(
-    { threshold: 1_000_000, maxII: 0, maxPurpleNodes: 7, profitRateMin: 0, excludeEquipment: true, excludeCharms: true },
-    5000
-  )
+  const results = await searchPlans({ maxPaths: 100, target: "/items/philosophers_mirror" })
+  expect(results.every(r => r.finalItem === "/items/philosophers_mirror")).toBe(true)
   console.log(`[贤者链] 搜索到 ${results.length} 条，耗时 ${((Date.now() - start) / 1000).toFixed(1)}s`)
   // 测试环境市场快照下的真实盈利多步链（最优优先枚举的第一条链）
   const hit = results.find(r => r.startItem === "/items/philosophers_stone" && r.finalItem === "/items/philosophers_mirror")
   expect(hit).toBeTruthy()
   if (hit) {
     console.log(`[贤者链] 盈利链命中：philosophers_stone -> philosophers_mirror 日利润=${hit.profitPD.toFixed(0)} 步骤数=${hit.steps.length}`)
-    expect(hit.steps.length).toBeGreaterThanOrEqual(1)
+    expect(hit.steps.length).toBeGreaterThanOrEqual(2)
   }
 }, 600000)
 
 it("推荐配方图连通：每个函数节点全部 pin 都有连线，加载蓝图不被回退（task12-8）", async () => {
   await boot()
-  const { searchChains } = await import("@/pages/multistep/utils/recommend")
   const { getFuncOutputPins, resolveRecipeA, resolveRecipeB } = await import("@/pages/multistep/utils/recipes")
-  const results = await searchChains(
-    { threshold: 1_000_000, maxII: 0, maxPurpleNodes: 7, profitRateMin: 0, excludeEquipment: true, excludeCharms: true },
-    20
-  )
+  const results = await searchPlans({ maxPaths: 20 })
   expect(results.length).toBeGreaterThan(0)
   for (const r of results.slice(0, 5)) {
     for (const n of r.plan.nodes) {
@@ -608,12 +614,8 @@ it("推荐配方图连通：每个函数节点全部 pin 都有连线，加载�
 
 it("单条路径最大加工（紫节点）次数限制（task12-12）", async () => {
   await boot()
-  const { searchChains } = await import("@/pages/multistep/utils/recommend")
   const maxPurpleNodes = 2
-  const results = await searchChains(
-    { threshold: 1_000_000, maxII: 5, maxPurpleNodes, profitRateMin: 0, excludeEquipment: true, excludeCharms: true },
-    30
-  )
+  const results = await searchPlans({ maxII: 5, maxPurpleNodes, maxPaths: 30 })
   expect(results.length).toBeGreaterThan(0)
   for (const r of results.slice(0, 10)) {
     // 计算函数节点 DAG 的最长路径（根到叶最多经过几个紫节点）
@@ -639,65 +641,51 @@ it("单条路径最大加工（紫节点）次数限制（task12-12）", async (
   console.log(`[加工上限] maxPurpleNodes=${maxPurpleNodes} 时 ${results.length} 条结果每条根到叶路径 ≤${maxPurpleNodes} 个紫节点`)
 }, 600000)
 
-it("每条结果生成税前+税后两个配方码（task12-13）", async () => {
-  await boot()
-  const { searchChains } = await import("@/pages/multistep/utils/recommend")
+it("税前与税后配方码分别导入蓝图，保留连线和两种利润口径", async () => {
+  const { balanceAndMutate } = await boot()
+  const { evaluateMatch } = await import("@/pages/multistep/utils/recommend")
   const { encodePlanCode, decodePlanCode } = await import("@/pages/multistep/utils/planCode")
-  const { balanceAndMutate } = await import("@/pages/multistep/utils/balance")
-  const results = await searchChains(
-    { threshold: 1_000_000, maxII: 0, maxPurpleNodes: 7, profitRateMin: 0, excludeEquipment: true, excludeCharms: true },
-    5
-  )
-  expect(results.length).toBeGreaterThan(0)
-  for (const r of results.slice(0, 3)) {
-    // 与税前页生成逻辑一致：税前码=绿节点保留；税后码=绿/彩虹出售后重新配平
-    const preCode = await encodePlanCode(r.plan)
-    const preDecoded = await decodePlanCode(preCode)
-    expect(preDecoded.nodes.some(n => n.kind === "var" && n.varKind === "green" && n.sellMode === "keep")).toBe(true)
-
-    const postPlan = JSON.parse(JSON.stringify(r.plan))
-    for (const n of postPlan.nodes) {
-      if (n.kind === "var" && (n.varKind === "green" || n.varKind === "rainbow")) n.sellMode = "sell"
+  const rows = await searchPlans({ maxPaths: 5 })
+  expect(rows.length).toBeGreaterThan(0)
+  for (const row of rows.slice(0, 3)) {
+    const pre = await encodePlanCode(row.plan)
+    const post = await encodePlanCode(evaluateMatch(row, "post").plan)
+    expect(pre).not.toBe(post)
+    for (const code of [pre, post]) {
+      const { nodes, wires, rows } = await decodePlanCode(code)
+      expect(nodes.some(n => n.varKind === "green" && n.sellMode === (code === pre ? "keep" : "sell"))).toBe(true)
+      expect(wires).toHaveLength(row.plan.wires.length)
+      const result = balanceAndMutate(nodes, wires, rows)
+      expect(result.dailyProfit).toBeCloseTo(row.profitPD - (code === pre ? 0 : row.taxPD), 2)
     }
-    balanceAndMutate(postPlan.nodes, postPlan.wires, postPlan.rows)
-    const postCode = await encodePlanCode(postPlan)
-    const postDecoded = await decodePlanCode(postCode)
-    expect(postDecoded.nodes.some(n => n.kind === "var" && n.varKind === "green" && n.sellMode === "sell")).toBe(true)
-    expect(preCode).not.toBe(postCode)
   }
-  console.log(`[双配方码] 每条结果税前/税后两个码均可解码，税后码绿节点=sell，两码不同`)
 }, 600000)
 
-it("双向增长+去重搜索：结果确定且多步链可命中（task13）", async () => {
+it("轮流扩展与去重搜索：结果确定且多步链可命中（task13）", async () => {
   await boot()
-  const { searchChains } = await import("@/pages/multistep/utils/recommend")
   const opts = { threshold: 1_000_000, maxII: 5, maxPurpleNodes: 3, profitRateMin: 0, excludeEquipment: true, excludeCharms: true }
   const start = Date.now()
-  const r1 = await searchChains(opts, 300)
-  const r2 = await searchChains(opts, 300)
-  console.log(`[双向搜索] 300 搜索量耗时 ${((Date.now() - start) / 1000).toFixed(1)}s，结果 ${r1.length} 条`)
+  const r1 = await searchPlans({ ...opts, maxPaths: 300 })
+  const r2 = await searchPlans({ ...opts, maxPaths: 300 })
+  console.log(`[轮流搜索] 300 搜索量耗时 ${((Date.now() - start) / 1000).toFixed(1)}s，结果 ${r1.length} 条`)
   expect(r1.length).toBeGreaterThan(0)
   // 同一选项两次搜索结果完全一致（最优优先 + 全局去重 → 确定性）
   const keyOf = (r: typeof r1[0]) => `${r.startItem}>${r.finalItem}:${r.profitPD.toFixed(0)}:${r.plan.nodes.filter(n => n.kind === "func").length}`
   expect(r1.map(keyOf)).toEqual(r2.map(keyOf))
-  // 存在 ≥2 个紫节点的多步链（向下/向上增长都有机会拼出）
+  expect(r1.every(r => r.route.length >= 2)).toBe(true)
   const multi = r1.find(r => r.plan.nodes.filter(n => n.kind === "func").length >= 2)
   expect(multi).toBeTruthy()
   if (multi) {
     const funcs = multi.plan.nodes.filter(n => n.kind === "func").length
-    console.log(`[双向搜索] 命中多步链 ${multi.startItem.split("/").pop()} -> ${multi.finalItem.split("/").pop()}，紫节点=${funcs}，日利润=${multi.profitPD.toFixed(0)}`)
+    console.log(`[轮流搜索] 命中多步链 ${multi.startItem.split("/").pop()} -> ${multi.finalItem.split("/").pop()}，紫节点=${funcs}，日利润=${multi.profitPD.toFixed(0)}`)
   }
 }, 600000)
 
 it("排除物品：被排除的物品不作为原料进入多步路线（task13-4）", async () => {
   await boot()
-  const { searchChains } = await import("@/pages/multistep/utils/recommend")
   const { resolveRecipeA, resolveRecipeB } = await import("@/pages/multistep/utils/recipes")
   const excluded = "/items/sunstone"
-  const results = await searchChains(
-    { threshold: 1_000_000, maxII: 2, maxPurpleNodes: 3, profitRateMin: 0, excludeEquipment: true, excludeCharms: true, excludeItems: [excluded] },
-    200
-  )
+  const results = await searchPlans({ maxII: 2, maxPurpleNodes: 3, excludeItems: [excluded], maxPaths: 200 })
   expect(results.length).toBeGreaterThan(0)
   for (const r of results) {
     for (const n of r.plan.nodes) {

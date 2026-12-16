@@ -8,6 +8,13 @@ import { getTrans } from "@/locales"
 import { COIN_HRID, PriceStatus, useGameStore } from "@/pinia/stores/game"
 import { type AlchemyActionKey, buildMultistepCalculator, getFuncOutputPins, getGatherActionsOf, getNpcPriceOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB } from "./recipes"
 
+/** 蓝图和路线搜索共用同一份手动价，未设置时才取行情或计算器特例价。 */
+export function multistepPrice(hrid: string, level: number, type: "ask" | "bid", fallback?: number): number {
+  const side = getManualPriceItemRaw(hrid, level)?.[type]
+  if (side?.manual && side.manualPrice != null && side.manualPrice >= 0) return side.manualPrice
+  return fallback ?? getPriceOf(hrid, level)[type] ?? -1
+}
+
 /** 单批配平结果 */
 export interface BalanceResult {
   /** 驱动节点（[上部] 第一行对应的红节点） */
@@ -148,7 +155,7 @@ function buildNodeRecipe(n: GraphNode, mainLevel: number = 0): NodeRecipe | null
   if (mainPinHasLevel && inputPins.length) {
     inputPins[0] = { ...inputPins[0], level: mainLevel }
   }
-  const outputPins = getFuncOutputPins(n, mainLevel)
+  const outputPins = getFuncOutputPins(n, mainLevel, calc)
   const ingEntries = calc.ingredientList.map(e => ({ hrid: e.hrid, level: e.level ?? 0 }))
   const outEntries = calc.productList.map(p => ({ hrid: p.hrid, level: p.level ?? 0 }))
   return {
@@ -191,16 +198,9 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
   const funcInfo = new Map<string, { actions: number, timeCostPerBatch: number, hiddenCost: number }>()
   // buffs 由 player API 的 watcher（gameData / playerStore.config 变化）自动重建，与首页同源
   let noListing = false
-  /** 手动价（直接读价格库，不受首页「已开启」总开关影响——与首页清单保持一致） */
-  function manualPriceOf(hrid: string, level: number, type: "ask" | "bid"): number | null {
-    const item = getManualPriceItemRaw(hrid, level)
-    return item?.[type]?.manual ? (item[type].manualPrice ?? null) : null
-  }
   /** 价格取值：手动价优先，否则市场价；-1（无挂单）时打标提醒 */
   function usedPrice(hrid: string, level: number, type: "ask" | "bid"): number {
-    const manual = manualPriceOf(hrid, level, type)
-    if (manual != null && manual >= 0) return manual
-    const price = getPriceOf(hrid, level)[type] ?? -1
+    const price = multistepPrice(hrid, level, type)
     if (price === -1) noListing = true
     return price
   }
@@ -399,17 +399,11 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     if (v.varKind === "green" && v.hrid) {
       const producerWire = wires.find(w => w.toPinId === `${v.id}:in:main`)
       const producer = producerWire ? nodeMap.get(producerWire.fromPinId.split(":")[0]) : undefined
-      let price = usedPrice(v.hrid, level, "bid")
-      // 手动卖价优先；其次取生产计算器条目价格（点金金币 = 卖价×5×bulk 等特例靠它）
-      const manualBid = manualPriceOf(v.hrid, level, "bid")
-      if (manualBid != null && manualBid >= 0) {
-        price = manualBid
-      } else if (producer && producer.kind === "func" && producerWire) {
-        const fa = funcActions.get(producer.id)
-        const idx = fa?.recipe.outputEntryIdx[pinIndexOf(producerWire.fromPinId)]
-        const entry = idx != null && idx >= 0 ? fa?.recipe.calc?.productListWithPrice[idx] : undefined
-        if (entry && entry.price >= 0) price = entry.price
-      }
+      const fa = producer && funcActions.get(producer.id)
+      const idx = producerWire && fa?.recipe.outputEntryIdx[pinIndexOf(producerWire.fromPinId)]
+      const entry = idx != null && idx >= 0 ? fa?.recipe.calc?.productListWithPrice[idx] : undefined
+      const price = multistepPrice(v.hrid, level, "bid", entry && entry.price >= 0 ? entry.price : undefined)
+      if (price < 0 && q > 0) noListing = true
       // 无挂单（价格 -1）时不计收入（仅提示），避免负数污染利润
       const pre = price < 0 ? 0 : q * price
       // 金币（点金产物）是货币本身，不计市场税；保留于背包不计税；其余叶子按 4% 计税（与首页计算器口径一致）
@@ -434,9 +428,7 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     let after = 0
     let redCost = 0
     if (v.greenPart > 0) {
-      let price = usedPrice(v.hrid, level, "bid")
-      const manualBid = manualPriceOf(v.hrid, level, "bid")
-      if (manualBid != null && manualBid >= 0) price = manualBid
+      const price = usedPrice(v.hrid, level, "bid")
       pre = price < 0 ? 0 : v.greenPart * price
       after = (v.hrid === COIN_HRID || v.sellMode === "keep") ? pre : pre * SELL_TAX_FACTOR
       income += after
@@ -513,8 +505,7 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
       // 紫节点：单价取计算器 WithPrice 条目（转化/分解的金币成本是特例价，不是 1）；手动买价优先
       for (const [i, e] of recipe.calc.ingredientListWithPrice.entries()) {
         if (wiredEntryIdx.has(i)) continue
-        const manualAsk = manualPriceOf(e.hrid, e.level ?? 0, "ask")
-        const price = manualAsk != null && manualAsk >= 0 ? manualAsk : e.price
+        const price = multistepPrice(e.hrid, e.level ?? 0, "ask", e.price)
         if (price < 0) continue
         hiddenCost += actions * e.count * price
       }

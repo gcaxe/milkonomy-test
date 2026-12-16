@@ -1,146 +1,135 @@
 <script lang="ts" setup>
-import type { BalanceStep } from "../utils/balance"
+import type { Match, TaxMode } from "../utils/routeSearch"
 import ItemIcon from "@@/components/ItemIcon/index.vue"
 import * as Format from "@@/utils/format"
-import { ElMessage } from "element-plus"
 import { computed, ref, watch } from "vue"
 import { getItemDetailOf } from "@/common/apis/game"
+import { pinyinOf } from "@/common/utils/pinyin"
 import { getTrans } from "@/locales"
-import TimeSharePanel from "./TimeSharePanel.vue"
+import RecommendDetails from "./RecommendDetails.vue"
 
-export interface RecommendDisplayRow {
-  startItem: string
-  finalItem: string
-  profitPD: number
-  profitPH: number
-  profitRate: number
-  profitPerUnit: number
-  steps: BalanceStep[]
-  /** 税前配方码（绿节点保留于背包） */
-  code: string
-  /** 税后配方码（绿/彩虹节点计税出售后重新配平） */
-  postCode: string
-}
-
-const props = defineProps<{
-  rows: RecommendDisplayRow[]
-  loading?: boolean
-}>()
+const props = defineProps<{ rows: Match[], mode: TaxMode }>()
 const { t } = useI18n()
+const page = ref(1)
+const pageSize = 20
+const query = ref("")
+const grouped = ref(false)
+const sort = ref<{ prop: "profitPD" | "profitPH" | "profitRate" | "profitPerUnit" | "taxPD" | "costPD", order: string }>({
+  prop: "profitPD",
+  order: "descending"
+})
+const columns = [
+  ["profitPD", "利润 / 天"],
+  ["profitPH", "利润 / h"],
+  ["profitRate", "利润率"],
+  ["costPD", "成本 / 天"],
+  ["taxPD", "市场税 / 天"],
+  ["profitPerUnit", "利润 / 次"]
+] as const
 
 function itemName(hrid: string) {
   return getTrans(getItemDetailOf(hrid)?.name ?? "")
 }
 
-/** 复制配方码（只可复制，不可编辑） */
-async function copyCode(code: string) {
-  try {
-    await navigator.clipboard.writeText(code)
-    ElMessage.success(t("已复制配方码"))
-  } catch {
-    ElMessage.error(t("复制失败"))
+const filtered = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  const names = new Map<string, string>()
+  function matches(hrid: string) {
+    if (!names.has(hrid)) {
+      const label = itemName(hrid)
+      names.set(hrid, [hrid, label, pinyinOf(label)].join(" ").toLowerCase())
+    }
+    return names.get(hrid)!.includes(q)
   }
-}
-
-// 像首页一样每页只列出 20 个，分页
-const PAGE_SIZE = 20
-const page = ref(1)
-watch(() => props.rows, () => {
+  const seen = new Set<string>()
+  const rows = props.rows.filter((row) => {
+    if (q && !matches(row.finalItem) && !row.route.some(n => n.step.inputs.some(i => matches(i.hrid)))) return false
+    if (!grouped.value) return true
+    const pair = `${row.startItem}>${row.finalItem}`
+    if (seen.has(pair)) return false
+    seen.add(pair)
+    return true
+  })
+  // Element Plus 内置排序只会重排传入的当前页，必须先排序后分页。
+  const { prop, order } = sort.value
+  if (order) rows.sort((a, b) => (a[prop] - b[prop]) * (order === "ascending" ? 1 : -1))
+  return rows
+})
+watch(filtered, () => {
   page.value = 1
 })
-const pagedRows = computed(() => props.rows.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE))
+const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 </script>
 
 <template>
   <el-card class="mt-5">
-    <el-table :data="pagedRows" v-loading="loading || false" size="small" style="width: 100%">
-      <!-- 展开：只展现「处理步骤与工时占比」的全部动作 -->
-      <el-table-column :label="t('展开')" width="80" align="center" type="expand">
+    <div v-if="rows.length" class="tools">
+      <el-input v-model="query" clearable :placeholder="t('筛选原料或成品，支持拼音')" style="width: 240px" />
+      <el-checkbox v-model="grouped">
+        {{ t('相同起点和成品只看日利润最高的路线') }}
+      </el-checkbox>
+    </div>
+    <el-table
+      :data="pagedRows"
+      :default-sort="{ prop: 'profitPD', order: 'descending' }"
+      :empty-text="rows.length ? t('没有匹配的结果') : t('未找到路线，可增加低利润步数或降低利润要求')"
+      size="small"
+      @sort-change="value => sort = value"
+    >
+      <el-table-column :label="t('展开')" width="58" align="center" type="expand">
         <template #default="{ row }">
-          <div class="expand-body">
-            <TimeSharePanel :steps="row.steps" />
-            <!-- 最底下是两条可复制的配方码（只可复制，不可编辑）：税前换行税后；未生成的（低利润）不显示 -->
-            <div v-if="row.code" class="code-row">
-              <span class="code-label">{{ t('税前配方码') }}</span>
-              <el-input :model-value="row.code" readonly size="small" style="flex: 1" />
-              <el-button size="small" @click="copyCode(row.code)">
-                {{ t('复制') }}
-              </el-button>
-            </div>
-            <div v-if="row.postCode" class="code-row">
-              <span class="code-label">{{ t('税后配方码') }}</span>
-              <el-input :model-value="row.postCode" readonly size="small" style="flex: 1" />
-              <el-button size="small" @click="copyCode(row.postCode)">
-                {{ t('复制') }}
-              </el-button>
-            </div>
-          </div>
+          <RecommendDetails :row="row" :mode="mode" />
         </template>
       </el-table-column>
-      <el-table-column :label="t('起始物品')" min-width="160">
+      <el-table-column :label="t('起始物品')" min-width="155">
         <template #default="{ row }">
           <div class="item-cell">
             <ItemIcon :hrid="row.startItem" :width="24" :height="24" />
-            <span>{{ itemName(row.startItem) }}</span>
+            {{ itemName(row.startItem) }}
           </div>
         </template>
       </el-table-column>
-      <el-table-column :label="t('利润 / 天')" align="right" min-width="120" sortable prop="profitPD">
+      <el-table-column :label="t('目标产物')" min-width="155">
         <template #default="{ row }">
-          {{ Format.money(row.profitPD) }}
+          <div class="item-cell">
+            <ItemIcon :hrid="row.finalItem" :width="24" :height="24" />
+            {{ itemName(row.finalItem) }}
+          </div>
         </template>
       </el-table-column>
-      <el-table-column :label="t('利润 / h')" align="right" min-width="120" sortable prop="profitPH">
+      <el-table-column :label="t('步数')" width="60" align="center">
         <template #default="{ row }">
-          {{ Format.money(row.profitPH) }}
+          {{ row.route.length }}
         </template>
       </el-table-column>
-      <el-table-column :label="t('利润率')" align="right" min-width="100" sortable prop="profitRate">
+      <el-table-column v-for="[prop, label] in columns" :key="prop" :prop="prop" :label="t(label)" align="right" min-width="114" sortable="custom">
         <template #default="{ row }">
-          {{ Format.percent(row.profitRate) }}
-        </template>
-      </el-table-column>
-      <el-table-column :label="t('利润 / 次')" align="right" min-width="120" sortable prop="profitPerUnit">
-        <template #default="{ row }">
-          {{ Format.money(row.profitPerUnit) }}
+          {{ prop === 'profitRate' ? Format.percent(row[prop]) : Format.money(row[prop]) }}
         </template>
       </el-table-column>
     </el-table>
-    <div class="pager-wrapper">
-      <el-pagination
-        v-model:current-page="page"
-        background
-        layout="total, prev, pager, next"
-        :page-size="PAGE_SIZE"
-        :total="rows.length"
-      />
+    <div v-if="filtered.length" class="pager-wrapper">
+      <el-pagination v-model:current-page="page" background layout="total, prev, pager, next" :pager-count="5" :page-size="pageSize" :total="filtered.length" />
     </div>
   </el-card>
 </template>
 
 <style lang="scss" scoped>
-.expand-body {
-  padding: 8px 24px 16px;
-}
-.item-cell {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
+.tools,
+.item-cell,
 .pager-wrapper {
   display: flex;
-  justify-content: center;
-  margin-top: 12px;
-}
-.code-row {
-  display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 12px;
 }
-.code-label {
-  flex-shrink: 0;
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
+.tools {
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  gap: 8px 20px;
+}
+.pager-wrapper {
+  justify-content: safe center;
+  overflow-x: auto;
+  margin-top: 12px;
 }
 </style>

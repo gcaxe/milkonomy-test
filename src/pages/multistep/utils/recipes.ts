@@ -14,17 +14,22 @@ const GATHER_ACTION_LIST: Action[] = ["milking", "foraging", "woodcutting"]
 /** 炼金动作 key（B 类） */
 export type AlchemyActionKey = "coinify" | "decompose" | "transmute"
 
-/** 产出该物品的 A 类动作（唯一配方）；含冲泡产茶/咖啡等全部配方。返回 null=无唯一配方 */
+// 搜索会逐个查询全部物品，按当前游戏数据一次建索引。多解仍按蓝图规则返回 null。
+let productionIndex: { data: ReturnType<typeof getGameDataApi>, actions: Map<string, string | null> } | undefined
+
 export function findProducingActionOf(hrid: string): string | null {
-  const gameData = getGameDataApi()
-  const hits: string[] = []
-  for (const actionHrid of Object.keys(gameData.actionDetailMap)) {
-    if (!A_ACTION_LIST.some(a => actionHrid.startsWith(`/actions/${a}/`))) continue
-    const detail = gameData.actionDetailMap[actionHrid]
-    if (!detail.outputItems?.some(o => o.itemHrid === hrid)) continue
-    hits.push(actionHrid)
+  const data = getGameDataApi()
+  if (productionIndex?.data !== data) {
+    const actions = new Map<string, string | null>()
+    for (const [key, detail] of Object.entries(data.actionDetailMap)) {
+      if (!A_ACTION_LIST.some(a => key.startsWith(`/actions/${a}/`))) continue
+      for (const { itemHrid } of detail.outputItems ?? []) {
+        if (actions.get(itemHrid) !== key) actions.set(itemHrid, actions.has(itemHrid) ? null : key)
+      }
+    }
+    productionIndex = { data, actions }
   }
-  return hits.length === 1 ? hits[0] : null
+  return productionIndex.actions.get(hrid) ?? null
 }
 
 /**
@@ -174,12 +179,11 @@ export function buildMultistepCalculator(n: RecipeNodeView, mainLevel: number = 
  * 直接由计算器 productList 派生：A 类继承拆分（0.8×+3 / 0.2×+2）、分解的强化精华都会
  * 以独立 pin 出现；平凡产物 = 主要产物之后的掉落条目。
  */
-export function getFuncOutputPins(node: RecipeNodeView, mainLevel: number = 0): FuncOutputPin[] {
+export function getFuncOutputPins(node: RecipeNodeView, mainLevel: number = 0, calc = buildMultistepCalculator(node, mainLevel)): FuncOutputPin[] {
   if (node.funcClass === "C") {
     if (!node.mainItemHrid || node.enhanceLevel == null) return []
     return [{ hrid: node.mainItemHrid, level: node.enhanceLevel, mundane: false }]
   }
-  const calc = buildMultistepCalculator(node, mainLevel)
   if (!calc) return []
   // 非平凡（主要产物）条目数：
   // A：目标等级为整数时=outputItems 数量；小数拆分时=2（floor/ceil 两条）

@@ -3,18 +3,26 @@ import type { MultistepPlan } from "../types"
 import type { BalanceResult, BalanceStep } from "../utils/balance"
 import ItemIcon from "@@/components/ItemIcon/index.vue"
 import * as Format from "@@/utils/format"
-import { computed, onMounted, ref } from "vue"
+import { computed, nextTick, onActivated, onMounted, ref, watch } from "vue"
 import { getItemDetailOf, getPriceOf } from "@/common/apis/game"
+import { usePriceStatus } from "@/common/composables/usePriceStatus"
 import { SELL_TAX_FACTOR } from "@/common/constants/market"
 import { getTrans } from "@/locales"
+import ActionConfig from "@/pages/dashboard/components/ActionConfig.vue"
+import PriceStatusSelect from "@/pages/dashboard/components/PriceStatusSelect.vue"
 import { COIN_HRID, useGameStore } from "@/pinia/stores/game"
+import { useMultistepRecommendStore } from "@/pinia/stores/multistep"
 import { usePlayerStore } from "@/pinia/stores/player"
+import { usePriceStore } from "@/pinia/stores/price"
 import { balanceAndMutate } from "../utils/balance"
 import { decodePlanCode } from "../utils/planCode"
 import { loadRecipes } from "../utils/planStore"
 
 // 触发 player store 初始化（buffs/装备/等级），配平计算与多步蓝图同源
-void usePlayerStore()
+const player = usePlayerStore()
+const recommendations = useMultistepRecommendStore()
+const prices = usePriceStore()
+const onPriceStatusChange = usePriceStatus("recommend-pre-price-status")
 const gameStore = useGameStore()
 const ready = computed(() => !!gameStore.gameData && !!gameStore.marketData)
 
@@ -78,8 +86,15 @@ function analyze(plan: MultistepPlan) {
   try {
     // 深拷贝，避免体检把用户保存的配方数量改掉
     const clone = JSON.parse(JSON.stringify(plan)) as MultistepPlan
+    const balanced = balanceAndMutate(clone.nodes, clone.wires, clone.rows)
+    if (!balanced.driver || !balanced.totalTime || !Number.isFinite(balanced.dailyProfit)
+      || balanced.steps.length !== clone.nodes.filter(n => n.kind === "func").length) {
+      error.value = t("配方未能完整配平，请检查原料数量与连线")
+      result.value = null
+      return
+    }
     analyzedPlan.value = clone
-    result.value = balanceAndMutate(clone.nodes, clone.wires, clone.rows)
+    result.value = balanced
   } catch (e: any) {
     console.error(e)
     error.value = String(e?.message ?? e)
@@ -87,9 +102,23 @@ function analyze(plan: MultistepPlan) {
   }
 }
 
-onMounted(() => {
+async function openCheckup() {
   refreshPlans()
-})
+  const plan = recommendations.checkupPlan
+  if (!plan) return
+  recommendations.checkupPlan = undefined
+  selectedName.value = ""
+  codeInput.value = ""
+  await nextTick()
+  analyze(plan)
+}
+onMounted(openCheckup)
+onActivated(openCheckup)
+
+// 等行情和玩家 API 的 watcher 更新价格、buff 后重算，包括从搜索页带入的配方。
+watch(() => [gameStore.marketData?.timestamp, gameStore.buyStatus, gameStore.sellStatus, player.configVersion, prices.activated, ...prices.map], () => {
+  if (ready.value && result.value && analyzedPlan.value) analyze(analyzedPlan.value)
+}, { deep: true, flush: "post" })
 
 function itemName(hrid?: string) {
   if (!hrid) return "—"
@@ -271,6 +300,10 @@ function leafTagText(row: LeafRow) {
     </div>
 
     <el-card class="mb-4">
+      <div class="toolbar mb-4">
+        <ActionConfig />
+        <PriceStatusSelect @change="onPriceStatusChange" />
+      </div>
       <div class="toolbar">
         <el-select v-model="selectedName" class="plan-select" :placeholder="t('选择已保存的多步配方')">
           <el-option v-for="p in plans" :key="p.name" :label="p.name" :value="p.name" />
@@ -303,7 +336,7 @@ function leafTagText(row: LeafRow) {
         :description="t('加载完成后「开始体检」按钮才会可用。')"
       />
       <el-alert
-        v-if="!plans.length"
+        v-if="!plans.length && !result"
         class="mt-3"
         type="info"
         :closable="false"
@@ -322,6 +355,8 @@ function leafTagText(row: LeafRow) {
     </el-card>
 
     <template v-if="result">
+      <h2>{{ analyzedPlan?.name }}</h2>
+      <el-alert v-if="result.noListing" class="mb-4" :closable="false" type="warning" show-icon :title="t('存在无挂单物品，请核对自定义价格和实际成交情况')" />
       <el-row :gutter="12" class="mb-4">
         <el-col :xs="12" :sm="8" :md="6">
           <el-card class="stat-card">
