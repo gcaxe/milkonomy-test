@@ -596,7 +596,8 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     let standaloneDailyProfit: number | null = null
     let contributionDaily: number | null = null
     const calc = fa.recipe.calc
-    if (calc) {
+    // 内部供料可以绕过缺货，模拟单做时仍须能为所有原料定价。
+    if (calc && !calc.ingredientListWithPrice.some(i => i.count > 0 && multistepPrice(i.hrid, i.level ?? 0, "ask", i.price) < 0)) {
       const success = calc.successRate
       standaloneRevenue = fa.actions * success * calc.productListWithPrice.reduce((acc, p) => {
         const price = Math.max(0, multistepPrice(p.hrid, p.level ?? 0, "bid", p.price))

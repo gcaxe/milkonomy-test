@@ -760,6 +760,9 @@ it("副产物分支和彩虹共用从搜索到配方码再到蓝图配平的利�
     for (const candidate of variants) {
       expect(candidate).toBeTruthy()
       const row = candidate!
+      const { compareProcessing } = await import("@/pages/multistep/utils/routeSearch")
+      const economics = compareProcessing(row, "post")
+      expect(economics.separate! + economics.spread! + economics.savedTax).toBeCloseTo(row.profitPD, 2)
       const { plan } = evaluateMatch(row, "post")
       expect(plan.rows[0].hrid).toBe(row.startItem)
       const decoded = await decodePlanCode(await encodePlanCode(plan))
@@ -807,6 +810,11 @@ it("单修炼金可找到两种催化剂分解海盗精炼碎片，再点金海�
     expect(supply.fraction).toBeCloseTo(1 / 3, 8)
     expect(supply.items.some(i => i.hrid === "/items/pirate_essence")).toBe(false)
     expect(supply.items.some(i => i.hrid.endsWith("_tea"))).toBe(true)
+    const { compareProcessing } = await import("@/pages/multistep/utils/routeSearch")
+    const compare = compareProcessing(row, "post")
+    expect(compare.direct).toBeCloseTo(result.steps.find(step => step.funcId === "f0")!.standaloneDailyProfit!, 2)
+    expect(compare.difference).toBeCloseTo(row.profitPD - compare.direct!, 2)
+    expect(compare.separate! + compare.spread! + compare.savedTax).toBeCloseTo(row.profitPD, 2)
     const coins = dailyOutputs(plan, result).find(o => o.hrid === "/items/coin")!
     expect(coins.perDay).toBeCloseTo(coins.revenueDay)
     expect(row.taxPD).toBeCloseTo((row.profitPD + row.costPD - coins.revenueDay) * 0.04 / 0.96, 2)

@@ -738,7 +738,6 @@ export default {
   "指定的起始物品本轮允许使用，已保存的排除清单不变。": "Your selected first ingredient overrides its exclusion for this search only.",
   "中间品省税 / 天": "Tax avoided / day",
   "主要产物日收入或估值": "Top outputs by daily value",
-  "省税按链内自用数量和卖价估算，已计入路线收益，不可重复相加。": "Tax savings use the sell price of items consumed internally and are already reflected in the profit.",
   "共用": "Shared",
   "金币免税": "Tax-free coins",
   "近期零成交": "No recent trades",
@@ -799,5 +798,13 @@ export default {
   "一次备料，当天不回款。剩余时间按备用项目日利润等比例折算，未计切换损耗。": "Assumes one purchase and no reinvestment. Remaining hours earn the alternative rate with no switching cost.",
   "只看多根": "Multiple end steps",
   "只看共用": "Shared outputs",
-  "多根": "Multi"
+  "多根": "Multi",
+  "满负荷对照": "Full-day comparison",
+  "只做目标末步": "Target step only",
+  "整链日利润差额": "Daily difference with the full route",
+  "按原工时分开交易": "Separate trades at the same time shares",
+  "整链日利润": "Daily route profit",
+  "单做日利润": "Solo profit / day",
+  "中间品缺少报价，无法完整比较单做收益。": "Missing intermediate prices prevent a complete comparison.",
+  "单做按该步骤做满一天估算。分开交易按原工时占比买卖中间品，整链已计入价差和适用的省税额。": "Solo profit assumes 24 hours on one step. Separate trades use the original time shares and trade intermediates on the market. Route profit already includes spread and any tax savings."
 }

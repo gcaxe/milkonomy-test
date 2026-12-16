@@ -627,3 +627,32 @@ export function internalTransfers(match: Match) {
     }
   })
 }
+
+/**
+ * 两种不同的对照。单做目标末步时给它完整一天，各步分开交易时保持原工时占比。
+ * 前者包括改变工时分配的影响，后者与整链之差仅为内部自用避免的价差和税。
+ */
+export function compareProcessing(match: Match, mode: TaxMode) {
+  const links = internalTransfers(match)
+  const dayFactor = DAY / match.route.reduce((sum, n) => sum + n.actions * n.step.time, 0)
+  const daily: Record<string, number | null> = {}
+  let separate = 0
+  let complete = true
+  match.route.forEach(({ step, actions }, index) => {
+    const { cost, revenue, tax, missing } = indexStep(step, 0)
+    const unit = revenue - cost - (mode === "post" ? tax : 0)
+    const known = !missing && !links.some(link => link.producer === index && step.outputs[link.output].price <= 0)
+    daily[`f${index}`] = known ? unit * DAY / step.time : null
+    if (!known) complete = false
+    separate += unit * actions * dayFactor
+  })
+  return {
+    links,
+    daily,
+    direct: daily.f0,
+    difference: daily.f0 == null ? null : match.profitPD - daily.f0,
+    separate: complete ? separate : null,
+    spread: complete ? links.reduce((sum, link) => sum + (link.spread ?? 0), 0) : null,
+    savedTax: mode === "post" ? match.savedTaxPD : 0
+  }
+}

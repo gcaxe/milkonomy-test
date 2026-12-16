@@ -1,6 +1,6 @@
 import type { SearchOptions, Step } from "@/pages/multistep/utils/routeSearch"
 import { expect, it } from "vitest"
-import { internalTransfers, routeShapeKey, searchRoutes } from "@/pages/multistep/utils/routeSearch"
+import { compareProcessing, internalTransfers, routeShapeKey, searchRoutes } from "@/pages/multistep/utils/routeSearch"
 
 const options: SearchOptions = {
   threshold: 0,
@@ -273,4 +273,30 @@ it("指定起点与完整枚举后筛选一致，涵盖主干和旁路争用低�
       }
     }
   }
+})
+
+it("整链和只做末步按相同工时比较，税前只省价差，税后再省内部交易税", async () => {
+  const mid = step("mid", ["raw"], 6)
+  const end = step("end", ["mid"], 95)
+  end.inputs[0].price = 60
+  const result = await searchRoutes([mid, end], options)
+  for (const mode of ["pre", "post"] as const) {
+    const row = result[mode][0]
+    const tax = mode === "post" ? 0.04 : 0
+    const comparison = compareProcessing(row, mode)
+    expect(comparison.direct).toBeCloseTo(24 * (95 * (1 - tax) - 60))
+    expect(comparison.daily.f1).toBeCloseTo(24 * (6 * (1 - tax) - 10))
+    expect(comparison.difference).toBeCloseTo(row.profitPD - comparison.direct!)
+    expect(comparison.spread).toBeCloseTo(12 * (60 - 6))
+    expect(comparison.savedTax).toBeCloseTo(12 * 6 * tax)
+    expect(comparison.separate! + comparison.spread! + comparison.savedTax).toBeCloseTo(row.profitPD)
+  }
+})
+
+it("外购缺价的中间品仍可自制，但单做对照不能把它当免费材料", async () => {
+  const end = step("end", ["mid"], 100)
+  end.inputs[0].price = -1
+  const { post } = await searchRoutes([step("mid", ["raw"], 20), end], options)
+  expect(post[0].profitPD).toBeGreaterThan(0)
+  expect(compareProcessing(post[0], "post")).toMatchObject({ direct: null, difference: null, separate: null, spread: null })
 })

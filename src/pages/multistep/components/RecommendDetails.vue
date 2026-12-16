@@ -10,7 +10,7 @@ import { useMultistepRecommendStore } from "@/pinia/stores/multistep"
 import { dailyOutputs } from "../utils/outputs"
 import { encodePlanCode } from "../utils/planCode"
 import { evaluateMatch } from "../utils/recommend"
-import { internalTransfers } from "../utils/routeSearch"
+import { compareProcessing } from "../utils/routeSearch"
 import { purchaseKey } from "../utils/supplies"
 import TimeSharePanel from "./TimeSharePanel.vue"
 
@@ -21,7 +21,10 @@ const store = useMultistepRecommendStore()
 const detail = computed(() => evaluateMatch(props.row, props.mode))
 const outputs = computed(() => dailyOutputs(detail.value.plan, detail.value.result))
 const enhance = computed(() => props.row.route[0].step.enhance)
-const transfers = computed(() => internalTransfers(props.row))
+const comparison = computed(() => compareProcessing(props.row, props.mode))
+function dailyProfit(value: number | null) {
+  return value == null ? "—" : Format.money(value)
+}
 function actionLabel(index: number) {
   return detail.value.result.steps.find(s => s.funcId === `f${index}`)?.actionLabel
 }
@@ -72,10 +75,17 @@ async function copyCode(code: string) {
       <span>{{ t('税前日利润') }} {{ Format.money(row.profitPD + (mode === 'post' ? row.taxPD : 0)) }}</span>
       <span>{{ t('市场税 / 天') }} {{ Format.money(row.taxPD) }}</span>
       <span>{{ t('税后日利润') }} {{ Format.money(row.profitPD - (mode === 'pre' ? row.taxPD : 0)) }}</span>
-      <span>{{ t('中间品省税 / 天') }} {{ Format.money(row.savedTaxPD) }}</span>
+      <span v-if="mode === 'post'">{{ t('中间品省税 / 天') }} {{ Format.money(row.savedTaxPD) }}</span>
       <el-button size="small" type="primary" plain @click="checkup">
         {{ t('多步路线体检') }}
       </el-button>
+    </div>
+    <div class="overview compare">
+      <strong>{{ t('满负荷对照') }} · {{ mode === 'post' ? t('税后') : t('税前') }}</strong>
+      <span>{{ t('只做目标末步') }}（{{ getTrans(getItemDetailOf(row.route[0].step.mainItemHrid).name) }} · {{ actionLabel(0) }}）{{ dailyProfit(comparison.direct) }}</span>
+      <span>{{ t('整链日利润差额') }}
+        <strong :class="{ loss: (comparison.difference ?? 0) < 0 }">{{ (comparison.difference ?? 0) > 0 ? '+' : '' }}{{ dailyProfit(comparison.difference) }}</strong>
+      </span>
     </div>
     <div class="overview">
       <span>{{ t('起始物品日需求') }} {{ getTrans(getItemDetailOf(row.startItem).name) }} × {{ Format.number(row.startPD, 3) }}</span>
@@ -88,7 +98,7 @@ async function copyCode(code: string) {
         {{ getTrans(getItemDetailOf(item.hrid).name) }}<template v-if="item.level"> +{{ item.level }}</template> {{ Format.money(item.revenueDay) }}
       </span>
     </div>
-    <el-table class="mt-3" :data="transfers" size="small">
+    <el-table class="mt-3" :data="comparison.links" size="small">
       <el-table-column :label="t('中间品')" min-width="160">
         <template #default="{ row: link }">
           {{ getTrans(getItemDetailOf(link.hrid).name) }}
@@ -109,16 +119,25 @@ async function copyCode(code: string) {
           {{ link.spread == null ? '—' : Format.money(link.spread) }}
         </template>
       </el-table-column>
-      <el-table-column :label="t('中间品省税 / 天')" align="right" min-width="130">
+      <el-table-column v-if="mode === 'post'" :label="t('中间品省税 / 天')" align="right" min-width="130">
         <template #default="{ row: link }">
           {{ Format.money(link.savedTax) }}
         </template>
       </el-table-column>
     </el-table>
     <div class="overview">
-      <small>{{ t('省税按链内自用数量和卖价估算，已计入路线收益，不可重复相加。') }}</small>
+      <template v-if="comparison.separate != null">
+        <span>{{ t('按原工时分开交易') }} {{ dailyProfit(comparison.separate) }}</span>
+        <span>{{ t('买卖价差 / 天') }} {{ dailyProfit(comparison.spread) }}</span>
+        <span v-if="mode === 'post'">{{ t('中间品省税 / 天') }} {{ Format.money(comparison.savedTax) }}</span>
+        <strong>{{ t('整链日利润') }} {{ Format.money(row.profitPD) }}</strong>
+      </template>
+      <small v-else>{{ t('中间品缺少报价，无法完整比较单做收益。') }}</small>
     </div>
-    <TimeSharePanel :steps="detail.result.steps" />
+    <div class="overview">
+      <small>{{ t('单做按该步骤做满一天估算。分开交易按原工时占比买卖中间品，整链已计入价差和适用的省税额。') }}</small>
+    </div>
+    <TimeSharePanel :steps="detail.result.steps" :solo="comparison.daily" />
     <div v-if="failed">
       {{ t('生成配方码失败') }}
     </div>
@@ -138,6 +157,14 @@ async function copyCode(code: string) {
 <style lang="scss" scoped>
 .details {
   padding: 8px 16px;
+}
+.compare {
+  background: var(--el-fill-color-light);
+  padding: 10px 12px;
+  border-radius: 4px;
+  .loss {
+    color: var(--el-color-danger);
+  }
 }
 .overview,
 .code-row {
