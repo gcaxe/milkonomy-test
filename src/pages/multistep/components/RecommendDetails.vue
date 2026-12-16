@@ -10,6 +10,7 @@ import { useMultistepRecommendStore } from "@/pinia/stores/multistep"
 import { dailyOutputs } from "../utils/outputs"
 import { encodePlanCode } from "../utils/planCode"
 import { evaluateMatch } from "../utils/recommend"
+import { internalTransfers } from "../utils/routeSearch"
 import TimeSharePanel from "./TimeSharePanel.vue"
 
 const props = defineProps<{ row: Match, mode: TaxMode }>()
@@ -18,6 +19,11 @@ const router = useRouter()
 const store = useMultistepRecommendStore()
 const detail = computed(() => evaluateMatch(props.row, props.mode))
 const outputs = computed(() => dailyOutputs(detail.value.plan, detail.value.result))
+const enhance = computed(() => props.row.route[0].step.enhance)
+const transfers = computed(() => internalTransfers(props.row))
+function actionLabel(index: number) {
+  return detail.value.result.steps.find(s => s.funcId === `f${index}`)?.actionLabel
+}
 const codes = ref<string[]>([])
 const failed = ref(false)
 const labels = ["税前配方码", "税后配方码"]
@@ -41,7 +47,7 @@ watch(detail, async ({ plan }, _, onCleanup) => {
 
 function checkup() {
   const plan = detail.value.plan
-  store.checkupPlan = { ...plan, name: getTrans(getItemDetailOf(props.row.finalItem).name) }
+  store.checkupPlan = { ...plan, name: getTrans(getItemDetailOf(props.row.finalItem).name) + (enhance.value ? ` +${enhance.value.enhanceLevel}` : "") }
   router.push({ name: "MultistepCheckup" })
 }
 
@@ -67,11 +73,43 @@ async function copyCode(code: string) {
       </el-button>
     </div>
     <div class="overview">
+      <span>{{ t('起始物品日需求') }} {{ getTrans(getItemDetailOf(row.startItem).name) }} × {{ Format.number(row.startPD, 3) }}</span>
+      <span v-if="enhance && enhance.protectLevel < enhance.enhanceLevel">{{ t('保护材料') }} {{ getTrans(getItemDetailOf(enhance.protectionHrid).name) }} · {{ t('起保等级') }} +{{ enhance.protectLevel }}</span>
+      <span v-if="row.hours < 24">{{ t('可做工时') }} {{ Format.costTime(row.hours * 3600e9) }} · {{ t('受限日利润') }} {{ Format.money(row.limitedProfitPD) }}</span>
+    </div>
+    <div class="overview">
       <strong>{{ t('主要产物日收入或估值') }}</strong>
-      <span v-for="item in outputs.slice(0, 5)" :key="item.hrid">
-        {{ getTrans(getItemDetailOf(item.hrid).name) }} {{ Format.money(item.revenueDay) }}
+      <span v-for="item in outputs.slice(0, 5)" :key="item.hrid + item.level">
+        {{ getTrans(getItemDetailOf(item.hrid).name) }}<template v-if="item.level"> +{{ item.level }}</template> {{ Format.money(item.revenueDay) }}
       </span>
     </div>
+    <el-table class="mt-3" :data="transfers" size="small">
+      <el-table-column :label="t('中间品')" min-width="160">
+        <template #default="{ row: link }">
+          {{ getTrans(getItemDetailOf(link.hrid).name) }}
+        </template>
+      </el-table-column>
+      <el-table-column :label="t('加工流向')" min-width="220">
+        <template #default="{ row: link }">
+          {{ actionLabel(link.producer) }} → {{ actionLabel(link.consumer) }}
+        </template>
+      </el-table-column>
+      <el-table-column :label="t('每日自用')" align="right" min-width="110">
+        <template #default="{ row: link }">
+          {{ Format.number(link.perDay, 4) }}
+        </template>
+      </el-table-column>
+      <el-table-column :label="t('买卖价差 / 天')" align="right" min-width="130">
+        <template #default="{ row: link }">
+          {{ link.spread == null ? '—' : Format.money(link.spread) }}
+        </template>
+      </el-table-column>
+      <el-table-column :label="t('中间品省税 / 天')" align="right" min-width="130">
+        <template #default="{ row: link }">
+          {{ Format.money(link.savedTax) }}
+        </template>
+      </el-table-column>
+    </el-table>
     <div class="overview">
       <small>{{ t('省税按链内自用数量和卖价估算，已计入路线收益，不可重复相加。') }}</small>
     </div>

@@ -3,6 +3,7 @@ import type { SearchProgress, TaxMode } from "../utils/routeSearch"
 import { ElMessage } from "element-plus"
 import { computed, onBeforeUnmount, onDeactivated, ref, watch } from "vue"
 import { useRouter } from "vue-router"
+import { getActionConfigOf } from "@/common/apis/player"
 import { usePriceStatus } from "@/common/composables/usePriceStatus"
 import { pinyinOf } from "@/common/utils/pinyin"
 import { getTrans } from "@/locales"
@@ -14,8 +15,9 @@ import { EXCLUDE_KEY, useMultistepRecommendStore } from "@/pinia/stores/multiste
 import { usePlayerStore } from "@/pinia/stores/player"
 import { usePriceStore } from "@/pinia/stores/price"
 import { getTradableItemOptions } from "../utils/items"
+import { findProducingActionOf } from "../utils/recipes"
 import { searchChains } from "../utils/recommend"
-import { RESULT_LIMIT } from "../utils/routeSearch"
+import { craftSkills, RESULT_LIMIT, searchSkills } from "../utils/routeSearch"
 import ExcludeItemsPanel from "./ExcludeItemsPanel.vue"
 import RecommendTable from "./RecommendTable.vue"
 
@@ -28,7 +30,34 @@ const prices = usePriceStore()
 const store = useMultistepRecommendStore()
 const f = store.filters
 const onPriceStatusChange = usePriceStatus("recommend-pre-price-status")
+const enhancing = computed(() => f.specialty === "enhance")
+const primary = computed(() => enhancing.value ? f.craft : f.specialty === "all" ? undefined : f.primary)
+const modes = [
+  ["all", "不限职业"],
+  ["one", "单项专精"],
+  ["two", "主修与辅修"],
+  ["enhance", "三造加强化"]
+]
+function syncSkills() {
+  if (f.secondary === f.primary) {
+    f.secondary = f.primary === "alchemy" ? "crafting" : "alchemy"
+  }
+}
+function changeMode() {
+  if (enhancing.value) f.target = ""
+  syncSkills()
+}
 const ready = computed(() => !!game.gameData && !!game.marketData)
+const loadouts = computed(() => {
+  if (!primary.value || !ready.value) return []
+  const skills = [primary.value, ...(enhancing.value ? ["enhancing" as const] : f.specialty === "two" ? [f.secondary] : [])]
+  const label = (hrid: string) => getTrans(game.gameData!.itemDetailMap[hrid]?.name ?? hrid)
+  return skills.map((skill) => {
+    const config = player.config.actionConfigMap.get(skill) ?? getActionConfigOf(skill)
+    const tool = config.tool.hrid ? `${label(config.tool.hrid)} +${config.tool.enhanceLevel ?? 0}` : ""
+    return { skill, level: config.playerLevel, house: config.houseLevel, items: [tool, ...config.tea.filter(Boolean).map(label)].filter(Boolean).join(" · ") }
+  })
+})
 const computing = ref(false)
 const progress = ref<SearchProgress>({ searched: 0, pre: 0, post: 0 })
 const elapsed = ref(0)
@@ -48,7 +77,12 @@ const materials = computed(() => products.value.filter(p => p.search.includes(ma
 function filterMaterials(value: string) {
   materialQuery.value = value.toLowerCase().trim()
 }
-const targets = computed(() => products.value.filter(p => p.search.includes(query.value)))
+const targets = computed(() => products.value.filter((p) => {
+  if (!p.search.includes(query.value)) return false
+  if (!enhancing.value) return true
+  const item = game.gameData?.itemDetailMap[p.hrid]
+  return item?.enhancementCosts?.length && findProducingActionOf(p.hrid)?.split("/")[2] === f.craft
+}))
 function filterTargets(value: string) {
   query.value = value.toLowerCase().trim()
 }
@@ -66,16 +100,26 @@ const options = computed(() => ({
   maxII: f.maxII,
   maxPurpleNodes: f.maxPurpleNodes,
   minDaily: f.minDailyM * 1e6,
+  capital: f.capitalM == null ? undefined : f.capitalM * 1e6,
+  startLimit: f.start ? f.startLimit ?? undefined : undefined,
   profitRateMin: f.profitRateMin,
   maxPaths: f.pathLimitK * 1000,
   start: f.start || "",
-  sharedOutputs: f.sharedOutputs,
+  sharedOutputs: !enhancing.value && f.sharedOutputs,
+  primary: primary.value,
+  secondary: f.specialty === "two" ? f.secondary : undefined,
+  minPrimaryShare: f.specialty === "two" ? f.minShare / 100 : 0,
+  enhance: enhancing.value ? { enhanceLevel: f.enhanceLevel, protectLevel: f.protectLevel } : undefined,
   target: f.target || "",
-  excludeEquipment: f.excludeEquipment,
+  excludeEquipment: !enhancing.value && f.excludeEquipment,
   excludeCharms: f.excludeCharms,
   excludeItems: f.excludeItems.filter(hrid => hrid && hrid !== f.start)
 }))
-const valid = computed(() => [f.thresholdM, f.maxII, f.maxPurpleNodes, f.minDailyM, f.profitRateMin, f.pathLimitK].every(Number.isFinite))
+const constrained = computed(() => options.value.capital != null || options.value.startLimit != null)
+const valid = computed(() => (!enhancing.value || (Number.isInteger(f.enhanceLevel) && Number.isInteger(f.protectLevel) && f.protectLevel <= f.enhanceLevel))
+  && [options.value.capital, options.value.startLimit].every(v => v == null || (Number.isFinite(v) && v > 0))
+  && (f.specialty !== "two" || Number.isFinite(f.minShare))
+  && [f.thresholdM, f.maxII, f.maxPurpleNodes, f.minDailyM, f.profitRateMin, f.pathLimitK].every(Number.isFinite))
 const key = computed(() => JSON.stringify([
   game.gameData?.gameVersion,
   game.gameData?.versionTimestamp,
@@ -152,9 +196,43 @@ async function start() {
         </el-radio-group>
         <span class="hint">{{ mode === 'pre' ? t('按保留产物估值，不扣市场税') : t('按出售产物估值，金币免税') }}</span>
       </div>
+      <div class="toolbar specialties">
+        <el-radio-group v-model="f.specialty" size="small" :disabled="computing" @change="changeMode">
+          <el-radio-button v-for="[id, label] in modes" :key="id" :value="id">
+            {{ t(label) }}
+          </el-radio-button>
+        </el-radio-group>
+        <template v-if="enhancing">
+          <el-select v-model="f.craft" :disabled="computing" style="width: 116px" @change="f.target = ''">
+            <el-option v-for="skill in craftSkills" :key="skill" :label="t(skill)" :value="skill" />
+          </el-select>
+          <label>{{ t('强化到') }} <el-input-number v-model="f.enhanceLevel" :disabled="computing" :min="2" :max="20" :precision="0" controls-position="right" @change="v => f.protectLevel = Math.min(v ?? 20, f.protectLevel)" /></label>
+          <label>{{ t('起保等级') }} <el-input-number v-model="f.protectLevel" :disabled="computing" :min="2" :max="f.enhanceLevel" :precision="0" controls-position="right" /></label>
+          <span class="hint">{{ t('自制本体后强化，选可购买的最低价保护材料。起保等于目标时不保护。') }}</span>
+        </template>
+        <template v-else-if="f.specialty !== 'all'">
+          <label>{{ t('主修') }}
+            <el-select v-model="f.primary" :disabled="computing" style="width: 116px" @change="syncSkills">
+              <el-option v-for="skill in searchSkills" :key="skill" :label="t(skill)" :value="skill" />
+            </el-select>
+          </label>
+          <template v-if="f.specialty === 'two'">
+            <label>{{ t('辅修') }}
+              <el-select v-model="f.secondary" :disabled="computing" style="width: 116px">
+                <el-option v-for="skill in searchSkills" :key="skill" :label="t(skill)" :value="skill" :disabled="skill === f.primary" />
+              </el-select>
+            </label>
+            <label>{{ t('主修工时至少（%）') }} <el-input-number v-model="f.minShare" :disabled="computing" :min="0" :max="100" controls-position="right" /></label>
+          </template>
+          <span class="hint">{{ t('沿用当前装配，只搜所选职业，主修必须参与。') }}</span>
+        </template>
+      </div>
+      <div v-for="l in loadouts" :key="l.skill" class="hint mt-2">
+        <strong>{{ t(l.skill) }} Lv.{{ l.level }}</strong> · {{ t('房屋等级') }} {{ l.house }} · {{ l.items }}
+      </div>
       <el-form class="fields" label-position="top" :disabled="computing" @submit.prevent="start">
         <el-form-item :label="t('起始物品')">
-          <el-select-v2 v-model="f.start" :options="materials" clearable filterable :filter-method="filterMaterials" :placeholder="t('不限，可输入名称或拼音')" @visible-change="filterMaterials('')" />
+          <el-select-v2 v-model="f.start" @change="f.startLimit = undefined" :options="materials" clearable filterable :filter-method="filterMaterials" :placeholder="t('不限，可输入名称或拼音')" @visible-change="filterMaterials('')" />
         </el-form-item>
         <el-form-item :label="t('目标产物')">
           <el-select-v2 v-model="f.target" :options="targets" clearable filterable :filter-method="filterTargets" :placeholder="t('不限，可输入名称或拼音')" @visible-change="filterTargets('')" />
@@ -179,12 +257,21 @@ async function start() {
         <el-form-item :label="t('搜索上限（千条）')">
           <el-input-number v-model="f.pathLimitK" :min="1" :max="10000000" :precision="0" :controls="false" />
         </el-form-item>
+        <el-form-item :label="t('可用资金（M）')">
+          <el-input-number v-model="f.capitalM" :min="0" :controls="false" :placeholder="t('留空不限')" />
+        </el-form-item>
+        <el-form-item :label="t('起始物品可购数量')">
+          <el-input-number :key="f.start" v-model="f.startLimit" :min="0" :controls="false" :disabled="!f.start" :placeholder="f.start ? t('留空不限') : t('先选起始物品')" />
+        </el-form-item>
+        <div v-if="constrained" class="hint constraint-note">
+          {{ t('按资金和货量可支持的工时筛选和排名。按一次备料、当天不回款、空余时间无收益估算。') }}
+        </div>
       </el-form>
       <div class="toolbar">
-        <el-checkbox v-model="f.sharedOutputs" :disabled="computing">
+        <el-checkbox v-if="!enhancing" v-model="f.sharedOutputs" :disabled="computing">
           {{ t('搜索副产物分支与共用原料') }}
         </el-checkbox>
-        <el-checkbox v-model="f.excludeEquipment" :disabled="computing">
+        <el-checkbox v-if="!enhancing" v-model="f.excludeEquipment" :disabled="computing">
           {{ t('排除装备') }}
         </el-checkbox>
         <el-checkbox v-model="f.excludeCharms" :disabled="computing">
@@ -218,7 +305,7 @@ async function start() {
         {{ t('多步配方搜索说明') }}
       </details>
     </el-card>
-    <RecommendTable v-if="run && !computing" :rows="run.result[mode]" :mode="mode" />
+    <RecommendTable v-if="run && !computing" :rows="run.result[mode]" :mode="mode" :primary="primary" :constrained="constrained" />
     <ExcludeItemsPanel v-model="f.excludeItems" :disabled="computing" />
   </div>
 </template>
@@ -232,6 +319,18 @@ async function start() {
   h2 {
     font-size: 17px;
     margin: 0;
+  }
+}
+.specialties {
+  margin-top: 16px;
+  font-size: 14px;
+  label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .el-input-number {
+    width: 94px;
   }
 }
 .fields {
@@ -248,6 +347,10 @@ async function start() {
   .el-input-number {
     width: 100%;
   }
+}
+.constraint-note {
+  grid-column: 1 / -1;
+  margin-bottom: 12px;
 }
 .hint,
 .help {

@@ -4,7 +4,7 @@ import { getGameDataApi } from "@/common/apis/game"
 import { SELL_TAX_FACTOR } from "@/common/constants/market"
 import { COIN_HRID } from "@/pinia/stores/game"
 import { balanceAndMutate, multistepPrice } from "./balance"
-import { buildMultistepCalculator, findProducingActionOf, getAlchemyActionOptionsOf, getFuncOutputPins, resolveRecipeA, resolveRecipeB } from "./recipes"
+import { buildMultistepCalculator, findProducingActionOf, getAlchemyActionOptionsOf, getFuncOutputPins, getProtectionOptionsOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB } from "./recipes"
 import { searchRoutes } from "./routeSearch"
 
 type Action = Pick<Step, "actionHrid" | "funcClass" | "mainItemHrid" | "catalystRank">
@@ -45,11 +45,40 @@ function prepareStep(action: Action, pins: { hrid: string }[]): Step | null {
   return { ...action, inputs, outputs, time, hiddenCost }
 }
 
+/** 强化沿用蓝图期望次数。仅用作末步，保护材料按当前可买到的最低价选择。 */
+function enhanceStep(hrid: string, levels: NonNullable<SearchOptions["enhance"]>, excluded: Set<string>): Step | null {
+  const { enhanceLevel, protectLevel } = levels
+  const price = multistepPrice(hrid, enhanceLevel, "bid")
+  if (price <= 0 || excluded.has(hrid)) return null
+  const protections = getProtectionOptionsOf(hrid)
+    .map(o => ({ hrid: o.hrid, price: multistepPrice(o.hrid, 0, "ask") }))
+    .filter(o => o.price >= 0 && !excluded.has(o.hrid))
+    .sort((a, b) => a.price - b.price)
+  if (protectLevel < enhanceLevel && !protections.length) return null
+  const enhance = { enhanceLevel, protectLevel, protectionHrid: protections[0]?.hrid ?? hrid }
+  const recipe = resolveEnhanceRecipe({ id: "enhance", kind: "func", funcClass: "C", hrid: "", mainItemHrid: hrid, x: 0, y: 0, ...enhance })
+  if (recipe.inputs.some(i => !i.auto && excluded.has(i.hrid))) return null
+  return {
+    funcClass: "C",
+    mainItemHrid: hrid,
+    actionHrid: "/actions/enhancing/enhance",
+    catalystRank: 0,
+    inputs: recipe.inputs.map(i => ({ ...i, price: multistepPrice(i.hrid, i.level, "ask") })),
+    outputs: [{ hrid, count: 1, price, tax: price * (1 - SELL_TAX_FACTOR), main: true }],
+    enhance,
+    hiddenCost: 0,
+    time: recipe.timeCost
+  }
+}
+
 /** 每次搜索只解析一次各加工动作，不跨行情、装配、手动价或买卖档位复用价格。 */
 export async function collectSingleSteps(options: SearchOptions, signal?: AbortSignal) {
   const { itemDetailMap } = getGameDataApi()
   const excluded = new Set(options.excludeItems)
   const steps: Step[] = []
+  function allowed(skill: string) {
+    return !options.primary || options.primary === skill || options.secondary === skill
+  }
   function blocked(hrid: string) {
     const equipment = itemDetailMap[hrid]?.equipmentDetail
     if (!equipment) return false
@@ -69,10 +98,15 @@ export async function collectSingleSteps(options: SearchOptions, signal?: AbortS
     signal?.throwIfAborted()
     if (blocked(hrid)) continue
     const actionHrid = findProducingActionOf(hrid)
-    if (actionHrid) {
+    if (actionHrid && allowed(actionHrid.split("/")[2])) {
       add({ funcClass: "A", mainItemHrid: hrid, actionHrid, catalystRank: 0 }, resolveRecipeA(actionHrid).inputs)
+      const item = itemDetailMap[hrid]
+      if (options.enhance && (!options.target || options.target === hrid) && item.isTradable && item.equipmentDetail && item.enhancementCosts?.length) {
+        const end = enhanceStep(hrid, options.enhance, excluded)
+        if (end) steps.push(end)
+      }
     }
-    if (excluded.has(hrid)) continue
+    if (options.enhance || !allowed("alchemy") || excluded.has(hrid)) continue
     for (const option of getAlchemyActionOptionsOf(hrid)) {
       for (const rank of [0, 1, 2] as const) {
         add({ funcClass: "B", mainItemHrid: hrid, actionHrid: option.actionHrid, catalystRank: rank }, resolveRecipeB(hrid, option.key, rank).inputs)
@@ -100,8 +134,9 @@ export function buildPlan(match: Match, mode: TaxMode): MultistepPlan {
     const { step, consumer, input, output } = match.route[index]
     const { funcClass, mainItemHrid, actionHrid, catalystRank } = step
     const id = `f${index}`
-    nodes.push({ id, kind: "func", hrid: "", funcClass, mainItemHrid, actionHrid, catalystRank, x: 0, y: 0 })
-    step.inputs.forEach(({ hrid }, i) => {
+    nodes.push({ id, kind: "func", hrid: "", funcClass, mainItemHrid, actionHrid: step.enhance ? undefined : actionHrid, catalystRank, ...step.enhance, x: 0, y: 0 })
+    step.inputs.forEach(({ hrid, auto }, i) => {
+      if (auto) return
       if (match.extra.some(e => e.consumer === index && e.input === i)) return
       const supplier = match.route.findIndex(n => n.consumer === index && n.input === i)
       if (supplier >= 0) {
@@ -122,7 +157,7 @@ export function buildPlan(match: Match, mode: TaxMode): MultistepPlan {
         kind: "var",
         varKind: extra?.rainbow ? "rainbow" : supplies ? "blue" : "green",
         hrid,
-        level: 0,
+        level: step.enhance?.enhanceLevel ?? 0,
         createdBy: supplies ? undefined : id,
         sellMode: supplies && !extra?.rainbow ? undefined : mode === "pre" || hrid === COIN_HRID ? "keep" : "sell",
         x: 0,

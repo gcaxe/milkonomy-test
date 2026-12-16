@@ -36,6 +36,7 @@ export function costTime(value: number) {
   // return `${Math.floor(value / 10000000) / 100}s`
   let result = ""
   value /= 1000000000
+  if (value > 0 && value < 0.01) return `${Number((value * 1000).toPrecision(3))}ms`
   const h = Math.floor(value / 3600)
   const m = Math.floor(value % 3600 / 60)
   const decimal = h || m ? 0 : 2

@@ -1,6 +1,6 @@
 import type { SearchOptions, Step } from "@/pages/multistep/utils/routeSearch"
 import { expect, it } from "vitest"
-import { searchRoutes } from "@/pages/multistep/utils/routeSearch"
+import { internalTransfers, routeShapeKey, searchRoutes } from "@/pages/multistep/utils/routeSearch"
 
 const options: SearchOptions = {
   threshold: 0,
@@ -124,4 +124,47 @@ it.each([0.25, 2])("共用产物仅抵消蓝色流量，剩余按差额买卖，
   const match = post.find(m => m.extra.some(e => e.rainbow))!
   expect(match.costPD).toBeCloseTo((10 + 10 * Math.max(0, 1 - count)) * 12)
   expect(match.profitPD).toBeCloseTo((100 + 5 * Math.max(0, count - 1)) * 0.96 * 12 - match.costPD)
+})
+
+it("相同连线合并不同档位催化剂，保留彩虹连线差异，内部明细与省税总额相等", async () => {
+  const source = step("x", ["raw"], 30)
+  source.outputs.push({ hrid: "y", count: 0.25, price: 5, tax: 0.2, main: true })
+  const end = step("end", ["x", "y"], 100)
+  const { post } = await searchRoutes([source, end], { ...options, sharedOutputs: true })
+  const match = post.find(m => m.extra.some(e => e.rainbow))!
+  const rank2 = { ...match, route: match.route.map(n => ({ ...n, step: { ...n.step, catalystRank: 2 as const } })) }
+  expect(routeShapeKey(match)).toBe(routeShapeKey(rank2))
+  expect(routeShapeKey(match)).not.toBe(routeShapeKey({ ...match, extra: [] }))
+  const links = internalTransfers(match)
+  expect(links.find(l => l.hrid === "y")).toMatchObject({ perDay: 3, spread: 15 })
+  expect(links.reduce((sum, link) => sum + link.savedTax, 0)).toBeCloseTo(match.savedTaxPD)
+})
+
+it("资金按全部外购成本折算，重排两榜并用受限日利润筛选，空余工时不计收益", async () => {
+  const costly = step("a", ["raw"], 25)
+  costly.inputs[0].price = 100
+  const steps = [costly, step("high", ["a"], 250), step("b", ["raw"], 20), step("low", ["b"], 90)]
+  const full = await searchRoutes(steps, options)
+  expect(full.pre[0].finalItem).toBe("high")
+  const result = await searchRoutes(steps, { ...options, capital: 120 })
+  for (const rows of [result.pre, result.post]) {
+    expect(rows.map(r => r.finalItem)).toEqual(["low", "high"])
+    expect(rows[0].hours).toBe(24)
+    expect(rows[1].hours).toBeCloseTo(2.4)
+    expect(rows[1].limitedProfitPD).toBeCloseTo(rows[1].profitPD / 10)
+  }
+  expect((await searchRoutes(steps, { ...options, capital: 120, minDaily: 200 })).pre).toHaveLength(1)
+})
+
+it("货量按同名原料的外购总量折算，彩虹抵消后只补缺口，与资金取更小上限", async () => {
+  const producer = step("x", ["raw"], 50)
+  producer.outputs.push({ hrid: "raw", count: 0.5, price: 10, tax: 0.4, main: true })
+  const opts = { ...options, maxPurpleNodes: 2, start: "raw", startLimit: 9, capital: 120, sharedOutputs: true }
+  const { post } = await searchRoutes([producer, step("end", ["x", "raw"], 90)], opts)
+  const share = post.find(m => m.extra.length)!
+  expect(share.startPD).toBe(18)
+  expect(share.hours).toBe(12)
+  const plain = post.find(m => !m.extra.length && m.route[1].input === 0)!
+  expect(plain.startPD).toBe(24)
+  expect(plain.hours).toBe(9)
 })

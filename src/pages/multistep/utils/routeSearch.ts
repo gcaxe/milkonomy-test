@@ -1,10 +1,15 @@
+export const craftSkills = ["cheesesmithing", "crafting", "tailoring"] as const
+export const searchSkills = [...craftSkills, "cooking", "brewing", "alchemy"] as const
+export type SearchSkill = typeof searchSkills[number]
+
 /** 一次加工的期望值。所有数量（含返还、成功率、茶）在建索引时已折算。 */
 export interface Step {
-  funcClass: "A" | "B"
+  funcClass: "A" | "B" | "C"
+  enhance?: { enhanceLevel: number, protectLevel: number, protectionHrid: string }
   actionHrid: string
   mainItemHrid: string
   catalystRank: 0 | 1 | 2
-  inputs: { hrid: string, count: number, price: number }[]
+  inputs: { hrid: string, count: number, price: number, auto?: boolean }[]
   outputs: { hrid: string, count: number, price: number, tax: number, main: boolean }[]
   time: number
   hiddenCost: number
@@ -16,10 +21,16 @@ export interface SearchOptions {
   maxPurpleNodes: number
   maxPaths: number
   minDaily: number
+  capital?: number
+  startLimit?: number
   profitRateMin: number
   target?: string
   start?: string
   sharedOutputs?: boolean
+  primary?: SearchSkill
+  secondary?: SearchSkill
+  minPrimaryShare?: number
+  enhance?: { enhanceLevel: number, protectLevel: number }
   excludeEquipment: boolean
   excludeCharms: boolean
   excludeItems: string[]
@@ -42,6 +53,7 @@ interface IndexedStep extends Totals {
 /** 从成品向原料依次编号。每个新增步骤只能供应一个已存在的输入引脚。 */
 export interface RouteNode {
   step: Step
+  actions: number
   consumer: number
   input: number
   output: number
@@ -58,6 +70,10 @@ export interface ExtraLink {
 export interface Match {
   extra: ExtraLink[]
   savedTaxPD: number
+  primaryShare: number
+  hours: number
+  limitedProfitPD: number
+  startPD: number
   route: RouteNode[]
   startItem: string
   finalItem: string
@@ -95,7 +111,6 @@ function indexStep(step: Step, threshold: number): IndexedStep {
 
 interface Part extends RouteNode {
   depth: number
-  actions: number
 }
 interface Consumer {
   entry: IndexedStep
@@ -123,11 +138,15 @@ function* routes(root: IndexedStep, suppliers: Map<string, Supplier[]>, options:
   const parts: Part[] = [{ step: root.step, actions: 1, depth: 1, consumer: -1, input: -1, output: -1 }]
   function* grow(totals: Totals, remaining: number, from: number, pin: number, driver: number, savedTax: number): Generator<Candidate> {
     for (let c = from; c < parts.length; c++) {
+      if (options.start && c > driver && parts[driver].step.inputs[0].hrid !== options.start) break
       const parent = parts[c]
       if (parent.depth >= options.maxPurpleNodes) continue
       const inputs = parent.step.inputs
       for (let i = c === from ? pin : 0; i < inputs.length; i++) {
+        // 三造 + 强化必须自制本体，金币等自动供给不接线。
+        if (root.step.enhance && parts.length === 1 && i > 0) break
         const input = inputs[i]
+        if (input.auto) continue
         const isDriver = c === driver && i === 0
         if (options.start && c === driver && !isDriver && parent.step.inputs[0].hrid !== options.start) break
         const quantity = parent.actions * input.count
@@ -260,14 +279,29 @@ export interface SearchProgress {
   post: number
 }
 
+/** 只统计外购，彩虹连线按净缺口计。同一种原料可能出现在多步或多个输入上。 */
+function startDemand(parts: Part[], extra: ExtraLink[], hrid: string) {
+  let amount = 0
+  for (const [consumer, n] of parts.entries()) {
+    for (const [input, ingredient] of n.step.inputs.entries()) {
+      if (ingredient.hrid !== hrid || parts.some(p => p.consumer === consumer && p.input === input)) continue
+      const edge = extra.find(e => e.consumer === consumer && e.input === input)
+      const source = edge && parts[edge.producer]
+      const supply = source && edge ? source.actions * source.step.outputs[edge.output].count : 0
+      amount += Math.max(0, n.actions * ingredient.count - supply)
+    }
+  }
+  return amount
+}
+
 function leaderboard(mode: TaxMode, options: SearchOptions) {
   const rows: Match[] = []
   let floor = -Infinity
   let count = 0
   function trim() {
-    rows.sort((a, b) => b.profitPD - a.profitPD)
+    rows.sort((a, b) => b.limitedProfitPD - a.limitedProfitPD)
     if (rows.length > RESULT_LIMIT) rows.length = RESULT_LIMIT
-    if (rows.length === RESULT_LIMIT) floor = rows[RESULT_LIMIT - 1].profitPD
+    if (rows.length === RESULT_LIMIT) floor = rows[RESULT_LIMIT - 1].limitedProfitPD
     return rows
   }
   function add({ parts, totals, extra, savedTax }: Candidate, finalPin: number) {
@@ -275,20 +309,34 @@ function leaderboard(mode: TaxMode, options: SearchOptions) {
     const profitRate = totals.cost > 0 ? profit / totals.cost : 0
     const profitPD = profit * DAY / totals.time
     if (!(profitPD >= options.minDaily && profitRate > options.profitRateMin / 100)) return
+    const primaryShare = options.primary
+      ? parts.reduce((sum, n) => sum + (n.step.actionHrid.startsWith(`/actions/${options.primary}/`) ? n.actions * n.step.time : 0), 0) / totals.time
+      : 0
+    if (options.primary && (!primaryShare || primaryShare + 1e-10 < (options.minPrimaryShare ?? 0))) return
     const final = parts[0].step.outputs[finalPin]
     const profitPerUnit = profit / final.count
     if (![profitPD, profitRate, profitPerUnit].every(Number.isFinite)) return
-    count++
-    if (profitPD <= floor) return
     let start = 0
     for (let i = 1; i < parts.length; i++) {
       if (parts[i].consumer === start && parts[i].input === 0) start = i
     }
+    const startItem = parts[start].step.inputs[0].hrid
+    const startPD = startDemand(parts, extra, startItem) * DAY / totals.time
+    const costPD = totals.cost * DAY / totals.time
+    const fraction = Math.min(1, options.capital != null && costPD > 0 ? options.capital / costPD : 1, options.startLimit != null && options.start === startItem && startPD > 0 ? options.startLimit / startPD : 1)
+    const limitedProfitPD = fraction * profitPD
+    if (!(fraction > 0 && limitedProfitPD >= options.minDaily)) return
+    count++
+    if (limitedProfitPD <= floor) return
     rows.push({
+      hours: 24 * fraction,
+      limitedProfitPD,
+      startPD,
       route: parts.slice(),
       extra,
       savedTaxPD: savedTax * DAY / totals.time,
-      startItem: parts[start].step.inputs[0].hrid,
+      primaryShare,
+      startItem,
       finalItem: final.hrid,
       finalPin,
       profitPD,
@@ -296,7 +344,7 @@ function leaderboard(mode: TaxMode, options: SearchOptions) {
       profitRate,
       profitPerUnit,
       taxPD: Math.max(0, totals.tax * DAY / totals.time),
-      costPD: totals.cost * DAY / totals.time
+      costPD
     })
     if (rows.length >= RESULT_LIMIT * 2) trim()
   }
@@ -317,11 +365,13 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
   for (const entry of indexed) {
     const { outputs } = entry.step
     order.set(entry.step, order.size)
-    entry.step.inputs.forEach(({ hrid, count }, input) => {
-      if (!(count > 0)) return
-      if (!consumers.has(hrid)) consumers.set(hrid, [])
-      consumers.get(hrid)!.push({ entry, input })
-    })
+    if (!entry.step.enhance) {
+      entry.step.inputs.forEach(({ hrid, count }, input) => {
+        if (!(count > 0)) return
+        if (!consumers.has(hrid)) consumers.set(hrid, [])
+        consumers.get(hrid)!.push({ entry, input })
+      })
+    }
     // 未指定成品时，用末步主要产物中销售额最高的一项作为展示和单位利润的基准。
     let finalPin = -1
     outputs.forEach((p, i) => {
@@ -329,7 +379,8 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
       const previous = outputs[finalPin]
       if (!previous || p.price * p.count > previous.price * previous.count) finalPin = i
     })
-    if (finalPin >= 0) roots.push({ root: entry, finalPin })
+    if (finalPin >= 0 && (!options.enhance || entry.step.enhance)) roots.push({ root: entry, finalPin })
+    if (entry.step.enhance) continue
     outputs.forEach((p, output) => {
       // 点金的数量代表成功次数，金币价值在单价里，不能把一次成功当一枚中间金币。
       if (!p.main || !(p.count > 0) || p.hrid === "/items/coin") return
@@ -378,7 +429,7 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
         const route = cursor.it.next()
         if (route.done) continue
         if (!record(route.value, cursor.finalPin)) return finish(true)
-        if (options.sharedOutputs) {
+        if (options.sharedOutputs && !options.enhance) {
           const shared = shareMaterials(route.value)
           if (shared && !record(shared, cursor.finalPin)) return finish(true)
           // 每个主干先尝试一个收益最好的附加加工，避免大量近似分支挤占其他主干的预算。
@@ -407,4 +458,36 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
     onProgress?.(progress())
     return { stats: progress(), truncated, pre: pre.trim(), post: post.trim() }
   }
+}
+
+/** 忽略催化剂的档位，保留每个动作、输入输出引脚、彩虹连线和强化设置。 */
+export function routeShapeKey(match: Match) {
+  return JSON.stringify([
+    match.finalPin,
+    match.route.map(({ step, consumer, input, output }) =>
+      [step.mainItemHrid, step.actionHrid, step.enhance, consumer, input, output]),
+    match.extra.map(e => [e.producer, e.output, e.consumer, e.input, e.rainbow])
+  ])
+}
+
+/** 展开时按原始动作次数还原每条边的日流量，避免用蓝图中取整后的显示值计算。 */
+export function internalTransfers(match: Match) {
+  const { route } = match
+  const factor = DAY / route.reduce((sum, n) => sum + n.actions * n.step.time, 0)
+  const edges = route.flatMap(({ consumer, input, output }, producer) =>
+    consumer < 0 ? [] : [{ producer, output, consumer, input, rainbow: false }])
+  return edges.concat(match.extra).sort((a, b) => b.producer - a.producer).map((edge) => {
+    const from = route[edge.producer]
+    const to = route[edge.consumer]
+    const product = from.step.outputs[edge.output]
+    const ingredient = to.step.inputs[edge.input]
+    const perDay = Math.min(from.actions * product.count, to.actions * ingredient.count) * factor
+    return {
+      ...edge,
+      hrid: product.hrid,
+      perDay,
+      savedTax: product.tax * perDay,
+      spread: ingredient.price < 0 || product.price <= 0 ? null : (ingredient.price - product.price) * perDay
+    }
+  })
 }

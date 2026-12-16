@@ -1,5 +1,6 @@
 import type { MultistepPlan } from "@/pages/multistep/types"
 import type { searchChains } from "@/pages/multistep/utils/recommend"
+import type { SearchSkill } from "@/pages/multistep/utils/routeSearch"
 import { defineStore } from "pinia"
 import { reactive, shallowRef } from "vue"
 
@@ -24,6 +25,15 @@ interface SearchRun {
 /** 两页共用筛选和最近一轮结果。榜单只整体替换，避免给几千条路线创建深层代理。 */
 export const useMultistepRecommendStore = defineStore("multistep-recommend", () => {
   const filters = reactive({
+    specialty: "all" as "all" | "one" | "two" | "enhance",
+    primary: "alchemy" as SearchSkill,
+    secondary: "crafting" as SearchSkill,
+    craft: "crafting" as SearchSkill,
+    minShare: 0,
+    capitalM: undefined as number | undefined,
+    startLimit: undefined as number | undefined,
+    enhanceLevel: 10,
+    protectLevel: 7,
     thresholdM: 70,
     maxII: 2,
     maxPurpleNodes: 7,

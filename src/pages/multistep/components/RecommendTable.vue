@@ -6,20 +6,23 @@ import { computed, ref, watch } from "vue"
 import { getItemDetailOf } from "@/common/apis/game"
 import { pinyinOf } from "@/common/utils/pinyin"
 import { getTrans } from "@/locales"
+import { routeShapeKey } from "../utils/routeSearch"
 import RecommendDetails from "./RecommendDetails.vue"
 
-const props = defineProps<{ rows: Match[], mode: TaxMode }>()
+const props = defineProps<{ rows: Match[], mode: TaxMode, primary?: string, constrained: boolean }>()
 const { t } = useI18n()
 const page = ref(1)
 const pageSize = 20
 const query = ref("")
-const grouped = ref(false)
-const sort = ref<{ prop: "profitPD" | "profitPH" | "profitRate" | "profitPerUnit" | "taxPD" | "costPD", order: string }>({
-  prop: "profitPD",
+const grouping = ref("all")
+const groups = [["all", "全部路线"], ["steps", "相同步骤和连线"], ["ends", "相同起点和成品"]]
+const initialSort = props.constrained ? "limitedProfitPD" : "profitPD"
+const sort = ref<{ prop: "profitPD" | "profitPH" | "profitRate" | "profitPerUnit" | "taxPD" | "costPD" | "primaryShare" | "limitedProfitPD" | "hours", order: string }>({
+  prop: initialSort,
   order: "descending"
 })
 const columns = [
-  ["profitPD", "利润 / 天"],
+  ["profitPD", "满负荷日利润"],
   ["profitPH", "利润 / h"],
   ["profitRate", "利润率"],
   ["costPD", "成本 / 天"],
@@ -44,8 +47,8 @@ const filtered = computed(() => {
   const seen = new Set<string>()
   const rows = props.rows.filter((row) => {
     if (q && !matches(row.finalItem) && !row.route.some(n => n.step.inputs.some(i => matches(i.hrid)))) return false
-    if (!grouped.value) return true
-    const pair = `${row.startItem}>${row.finalItem}`
+    if (grouping.value === "all") return true
+    const pair = grouping.value === "steps" ? routeShapeKey(row) : `${row.startItem}>${row.finalItem}`
     if (seen.has(pair)) return false
     seen.add(pair)
     return true
@@ -65,13 +68,16 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
   <el-card class="mt-5">
     <div v-if="rows.length" class="tools">
       <el-input v-model="query" clearable :placeholder="t('筛选原料或成品，支持拼音')" style="width: 240px" />
-      <el-checkbox v-model="grouped">
-        {{ t('相同起点和成品只看日利润最高的路线') }}
-      </el-checkbox>
+      <el-radio-group v-model="grouping" size="small">
+        <el-radio-button v-for="[value, label] in groups" :key="value" :value="value">
+          {{ t(label) }}
+        </el-radio-button>
+      </el-radio-group>
+      <span v-if="grouping !== 'all'" class="group-note">{{ t('每组只保留日利润最高的路线') }}</span>
     </div>
     <el-table
       :data="pagedRows"
-      :default-sort="{ prop: 'profitPD', order: 'descending' }"
+      :default-sort="{ prop: initialSort, order: 'descending' }"
       :empty-text="rows.length ? t('没有匹配的结果') : t('未找到路线，可增加低利润步数或降低利润要求')"
       size="small"
       @sort-change="value => sort = value"
@@ -93,7 +99,7 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
         <template #default="{ row }">
           <div class="item-cell">
             <ItemIcon :hrid="row.finalItem" :width="24" :height="24" />
-            {{ itemName(row.finalItem) }}
+            {{ itemName(row.finalItem) }}<strong v-if="row.route[0].step.enhance">+{{ row.route[0].step.enhance.enhanceLevel }}</strong>
           </div>
         </template>
       </el-table-column>
@@ -103,6 +109,21 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
           <el-tag v-if="row.extra.length" size="small">
             {{ row.extra[0].rainbow ? t('共用') : t('分支') }}
           </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="constrained" prop="limitedProfitPD" :label="t('受限日利润')" min-width="124" align="right" sortable="custom">
+        <template #default="{ row }">
+          {{ Format.money(row.limitedProfitPD) }}
+        </template>
+      </el-table-column>
+      <el-table-column v-if="constrained" prop="hours" :label="t('可做工时')" min-width="110" align="right" sortable="custom">
+        <template #default="{ row }">
+          {{ Format.costTime(row.hours * 3600e9) }}
+        </template>
+      </el-table-column>
+      <el-table-column v-if="primary" prop="primaryShare" :label="t('主修工时')" min-width="110" align="right" sortable="custom">
+        <template #default="{ row }">
+          {{ Format.percent(row.primaryShare) }}
         </template>
       </el-table-column>
       <el-table-column v-for="[prop, label] in columns" :key="prop" :prop="prop" :label="t(label)" align="right" min-width="114" sortable="custom">
@@ -118,6 +139,10 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
 </template>
 
 <style lang="scss" scoped>
+.group-note {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+}
 .tools,
 .item-cell,
 .pager-wrapper {
