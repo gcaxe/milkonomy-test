@@ -12,6 +12,22 @@ export function purchaseKey(hrid: string, level = 0, npc = false) {
   return `${hrid}@${level}${npc ? "/npc" : ""}`
 }
 
+export interface PurchaseLimits {
+  start?: string
+  startLimit?: number
+  materialLimits?: Record<string, number | undefined>
+}
+
+/** 搜索只采购未强化的市场原料。起始物品单列，其他原料不要求路线必须用到。 */
+export function purchaseLimits({ start, startLimit, materialLimits }: PurchaseLimits) {
+  const limits = new Map<string, number>()
+  if (start && startLimit != null) limits.set(start, startLimit)
+  for (const [hrid, count] of Object.entries(materialLimits ?? {})) {
+    if (count != null) limits.set(hrid, Math.min(count, limits.get(hrid) ?? Infinity))
+  }
+  return [...limits]
+}
+
 /** 在一次备料、不滚动回款的假设下，返回能覆盖的整天比例。 */
 export function coverage(available: number | undefined | null, needed: number) {
   return available == null || !(needed > 0) ? 1 : Math.min(1, Math.max(0, available) / needed)

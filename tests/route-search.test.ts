@@ -536,3 +536,78 @@ it("备用项目不补齐缺价，不改满负荷结果，货量和资金同时�
     expect(full[mode][0].combinedProfitPD).toBe(full[mode][0].profitPD)
   }
 })
+
+it("同时限制茶、催化剂和中间品，整链按跨步外购总量、单做按自己的用量取最短工时", async () => {
+  const mid = step("mid", ["raw", "cat"], 20)
+  const end = step("goal", ["mid", "cat"], 150)
+  for (const item of [mid, end]) item.inputs.push({ hrid: "tea", count: 0.25, price: 4, auto: true })
+  const opts = { ...options, capital: 320, materialLimits: { tea: 2, cat: 12, mid: 3, unused: 0 }, standbyPD: 240 }
+  const limited = await searchRoutes([mid, end], opts)
+  for (const mode of ["pre", "post"] as const) {
+    const row = limited[mode][0]
+    expect(row.hours).toBeCloseTo(8)
+    expect(row.limitedProfitPD).toBeCloseTo(row.profitPD / 3)
+    expect(row.combinedProfitPD).toBeCloseTo(row.profitPD / 3 + 160)
+    expect(row.direct?.hours).toBeCloseTo(3)
+    expect(row.direct?.combinedProfitPD).toBeCloseTo((mode === "pre" ? 129 : 123) * 3 + 210)
+  }
+  const capped = await searchRoutes([mid, end], { ...opts, start: "raw", startLimit: 2 })
+  expect(capped.post[0].hours).toBeCloseTo(4)
+  const filtered = await searchRoutes([mid, end], { ...opts, minDaily: 630 })
+  expect(filtered.pre).toHaveLength(1)
+  expect(filtered.post).toHaveLength(0)
+})
+
+it("外购上限为零允许自制，未补足的共用原料不能靠备用收益入榜", async () => {
+  const source = step("x", ["raw"], 10)
+  source.outputs.push({ hrid: "p", count: 1, price: 15, tax: 0.6, main: true })
+  const goal = step("goal", ["x", "p"], 70)
+  const opts = { ...options, sharedOutputs: true, start: "raw", target: "goal", materialLimits: { x: 0, p: 0 }, standbyPD: 1200 }
+  const result = await searchRoutes([source, goal], opts)
+  for (const mode of ["pre", "post"] as const) {
+    expect(result[mode]).toHaveLength(1)
+    expect(result[mode][0].hours).toBe(24)
+    expect(result[mode][0].extra[0].rainbow).toBe(true)
+    expect(result[mode][0].direct).toMatchObject({ hours: 0, limitedProfitPD: 0, combinedProfitPD: 1200 })
+  }
+  source.outputs[1].count = 0.75
+  expect((await searchRoutes([source, goal], opts)).post).toHaveLength(0)
+})
+
+it("多根择优先抵扣共用供料再合并主干与分支限量，保留可买齐的次优分支", async () => {
+  const source = step("x", ["raw", "ore"], 10)
+  source.outputs.push(
+    { hrid: "y", count: 1, price: 10, tax: 0.4, main: true },
+    { hrid: "p", count: 0.75, price: 4, tax: 0.16, main: true }
+  )
+  const costly = step("costly", ["y", "p", "ore"], 400)
+  const cheap = step("cheap", ["y", "p"], 160)
+  const steps = [source, step("goal", ["x"], 100), costly, cheap]
+  const opts = { ...options, target: "goal", sharedOutputs: true, maxPurpleNodes: 2, materialLimits: { y: 0, p: 2, ore: 8 } }
+  const limited = await searchRoutes(steps, opts)
+  const blocked = await searchRoutes(steps, { ...opts, materialLimits: { y: 0, p: 2, ore: 0 } })
+  for (const mode of ["pre", "post"] as const) {
+    const shared = limited[mode].find(m => m.extra.length === 2)!
+    expect(shared.route[2].step).toBe(cheap)
+    expect(shared.hours).toBeCloseTo(24)
+    const plain = limited[mode].find(m => m.extra.length === 1 && !m.extra[0].rainbow)!
+    expect(plain.route[2].step).toBe(costly)
+    expect(plain.hours).toBeCloseTo(6)
+    expect(blocked[mode]).toHaveLength(0)
+  }
+})
+
+it("蓝线完全供给小数用量时不因浮点尾差误判需要外购", async () => {
+  const source = step("x", ["raw"], 10)
+  source.outputs.push({ hrid: "y", count: 0.35, price: 10, tax: 0.4, main: true })
+  const branch = step("branch", ["y"], 80)
+  branch.inputs[0].count = 0.3
+  const result = await searchRoutes([source, step("goal", ["x"], 100), branch], {
+    ...options,
+    target: "goal",
+    sharedOutputs: true,
+    materialLimits: { y: 0 }
+  })
+  expect(result.post[0].route[2]?.step).toBe(branch)
+  expect(result.post[0].hours).toBe(24)
+})

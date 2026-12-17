@@ -11,7 +11,7 @@ import { dailyOutputs } from "../utils/outputs"
 import { encodePlanCode } from "../utils/planCode"
 import { evaluateMatch } from "../utils/recommend"
 import { compareProcessing } from "../utils/routeSearch"
-import { purchaseKey } from "../utils/supplies"
+import { planSupplies, purchaseKey, purchaseLimits } from "../utils/supplies"
 import TimeSharePanel from "./TimeSharePanel.vue"
 
 const props = defineProps<{ row: Match, mode: TaxMode, constrained: boolean, standbyProfit?: number }>()
@@ -49,12 +49,26 @@ watch(detail, async ({ plan }, _, onCleanup) => {
   }
 }, { immediate: true })
 
+function currentLimits() {
+  return {
+    capitalM: store.filters.capitalM,
+    standbyM: props.standbyProfit ? props.standbyProfit / 1e6 : undefined,
+    quantities: Object.fromEntries(purchaseLimits(store.filters).map(([hrid, count]) => [purchaseKey(hrid), count]))
+  }
+}
+
+const supply = computed(() => {
+  const { purchases, totalTime } = detail.value.result
+  const limits = currentLimits()
+  const { items, limiting, budgetLimited } = planSupplies(purchases, 86400e9 / totalTime, limits)
+  return { budgetLimited, items: items.filter(i => limiting.includes(i.key)).map(i => ({ ...i, available: limits.quantities[i.key] })) }
+})
+
 function checkup() {
   const plan = detail.value.plan
-  const { capitalM, start, startLimit } = store.filters
   store.checkupPlan = {
     plan: { ...plan, name: getTrans(getItemDetailOf(props.row.finalItem).name) + (enhance.value ? ` +${enhance.value.enhanceLevel}` : "") },
-    limits: { capitalM, standbyM: props.standbyProfit ? props.standbyProfit / 1e6 : undefined, quantities: start && startLimit != null ? { [purchaseKey(start)]: startLimit } : {} }
+    limits: currentLimits()
   }
   router.push({ name: "MultistepCheckup" })
 }
@@ -83,9 +97,13 @@ async function copyCode(code: string) {
     <div v-if="constrained" class="overview compare limited-compare">
       <strong>{{ t('受限对照') }} · {{ mode === 'post' ? t('税后') : t('税前') }}</strong>
       <span>{{ standbyProfit ? t('整链加备用项目') : t('整链日利润') }} {{ Format.money(row.combinedProfitPD) }}（{{ Format.costTime(row.hours * 3600e9) }}）</span>
-      <span>{{ standbyProfit ? t('目标末步加备用项目') : t('只做目标末步') }} {{ dailyProfit(row.direct?.combinedProfitPD ?? null) }}<template v-if="row.direct">（{{ Format.costTime(row.direct.hours * 3600e9) }}）</template></span>
+      <span>{{ standbyProfit ? t('目标末步加备用项目') : t('只做目标末步') }} {{ dailyProfit(row.direct?.combinedProfitPD ?? null) }}<template v-if="row.direct">（{{ row.direct.hours ? Format.costTime(row.direct.hours * 3600e9) : '0h' }}）</template></span>
       <span>{{ t('整链日利润差额') }}
         <strong :class="{ loss: (row.advantagePD ?? 0) < 0 }">{{ (row.advantagePD ?? 0) > 0 ? '+' : '' }}{{ dailyProfit(row.advantagePD) }}</strong>
+      </span>
+      <span v-if="supply.budgetLimited">{{ t('资金不足一天') }}</span>
+      <span v-for="item in supply.items" :key="item.key" class="limiting-item">
+        {{ getTrans(getItemDetailOf(item.hrid).name) }} · {{ t('可购数量') }} {{ item.available }} / {{ t('满负荷日需求') }} {{ Format.number(item.perDay, 4) }}
       </span>
       <template v-if="standbyProfit">
         <span>{{ t('比全天做备用项目') }}

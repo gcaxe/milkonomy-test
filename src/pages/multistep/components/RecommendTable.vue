@@ -4,7 +4,7 @@ import ItemIcon from "@@/components/ItemIcon/index.vue"
 import * as Format from "@@/utils/format"
 import { computed, ref, watch } from "vue"
 import { getItemDetailOf } from "@/common/apis/game"
-import { pinyinOf } from "@/common/utils/pinyin"
+import { itemSearchText } from "@/common/utils/pinyin"
 import { getTrans } from "@/locales"
 import { branchProducts, routeProductsKey, routeShapeKey } from "../utils/routeSearch"
 import RecommendDetails from "./RecommendDetails.vue"
@@ -57,7 +57,7 @@ const filtered = computed(() => {
   function matches(hrid: string) {
     if (!names.has(hrid)) {
       const label = itemName(hrid)
-      names.set(hrid, [hrid, label, pinyinOf(label)].join(" ").toLowerCase())
+      names.set(hrid, itemSearchText(hrid, label))
     }
     return names.get(hrid)!.includes(q)
   }

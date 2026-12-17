@@ -34,6 +34,7 @@ export const useMultistepRecommendStore = defineStore("multistep-recommend", () 
     capitalM: undefined as number | undefined,
     standbyM: undefined as number | undefined,
     startLimit: undefined as number | undefined,
+    materialLimits: {} as Record<string, number | undefined>,
     enhanceLevel: 10,
     protectLevel: 7,
     thresholdM: 70,

@@ -830,6 +830,27 @@ it("单修炼金可找到两种催化剂分解海盗精炼碎片，再点金海�
     expect(capped.direct?.limitedProfitPD).toBeCloseTo(compare.direct!, 2)
     expect(capped.combinedProfitPD).toBeCloseTo(row.profitPD / 3 + 8e6, 2)
     expect(capped.advantagePD).toBeCloseTo(row.profitPD / 3 + 8e6 - compare.direct!, 2)
+    const tea = supply.items.find(i => i.hrid.endsWith("_tea"))!
+    const catalyst = supply.items.find(i => i.hrid.includes("catalyst") && !i.hrid.endsWith("_tea"))!
+    const materialLimits = { [tea.hrid]: tea.perDay / 6, [catalyst.hrid]: catalyst.perDay / 4, "/items/pirate_essence": 0 }
+    const multiple = await searchRoutes(row.route.map(n => n.step), {
+      ...searchDefaults,
+      maxII: 2,
+      start: row.startItem,
+      startLimit: row.startPD / 3,
+      materialLimits,
+      capital: row.costPD / 2
+    })
+    const checkup = planSupplies(result.purchases, 86400e9 / result.totalTime, {
+      capitalM: row.costPD / 2e6,
+      quantities: { [key]: row.startPD / 3, [tea.key]: materialLimits[tea.hrid], [catalyst.key]: materialLimits[catalyst.hrid] }
+    })
+    expect(checkup.limiting).toEqual([tea.key])
+    for (const board of [multiple.pre, multiple.post]) {
+      expect(board[0].hours).toBeCloseTo(4)
+      expect(board[0].direct?.hours).toBe(0)
+      expect(board[0].limitedProfitPD).toBeCloseTo(board[0].profitPD * checkup.fraction, 2)
+    }
     const coins = dailyOutputs(plan, result).find(o => o.hrid === "/items/coin")!
     expect(coins.perDay).toBeCloseTo(coins.revenueDay)
     expect(row.taxPD).toBeCloseTo((row.profitPD + row.costPD - coins.revenueDay) * 0.04 / 0.96, 2)

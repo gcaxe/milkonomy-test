@@ -2,7 +2,7 @@
 import ItemIcon from "@@/components/ItemIcon/index.vue"
 import { Delete, Plus, Sort } from "@element-plus/icons-vue"
 import { computed, ref } from "vue"
-import { pinyinOf } from "@/common/utils/pinyin"
+import { itemSearchText } from "@/common/utils/pinyin"
 import { getTradableItemOptions } from "../utils/items"
 
 /**
@@ -21,7 +21,7 @@ const query = ref("")
 const filteredOptions = computed(() => {
   const q = query.value.trim().toLowerCase()
   if (!q) return itemOptions.value
-  return itemOptions.value.filter(o => o.label.toLowerCase().includes(q) || pinyinOf(o.label).includes(q))
+  return itemOptions.value.filter(o => itemSearchText(o.hrid, o.label).includes(q))
 })
 function onFilter(q: string) {
   query.value = q
