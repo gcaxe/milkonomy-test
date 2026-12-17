@@ -9,7 +9,7 @@ import { getTrans } from "@/locales"
 import { branchProducts, routeProductsKey, routeShapeKey } from "../utils/routeSearch"
 import RecommendDetails from "./RecommendDetails.vue"
 
-const props = defineProps<{ rows: Match[], mode: TaxMode, primary?: string, constrained: boolean }>()
+const props = defineProps<{ rows: Match[], mode: TaxMode, primary?: string, constrained: boolean, standbyProfit?: number }>()
 const { t } = useI18n()
 const page = ref(1)
 const pageSize = 20
@@ -18,6 +18,7 @@ const grouping = ref("all")
 const branchesOnly = ref(false)
 const sharedOnly = ref(false)
 const betterOnly = ref(false)
+const beatsStandby = ref(false)
 function branched(row: Match) {
   return row.extra.some(e => !e.rainbow)
 }
@@ -31,8 +32,8 @@ const groups = computed(() => {
   if (hasBranches.value) choices.push(["products", "相同起点和各末端产物"])
   return choices
 })
-const initialSort = props.constrained ? "limitedProfitPD" : "profitPD"
-const sort = ref<{ prop: "profitPD" | "profitPH" | "profitRate" | "profitPerUnit" | "taxPD" | "costPD" | "primaryShare" | "limitedProfitPD" | "hours" | "advantagePD", order: string }>({
+const initialSort = props.standbyProfit ? "combinedProfitPD" : props.constrained ? "limitedProfitPD" : "profitPD"
+const sort = ref<{ prop: "profitPD" | "profitPH" | "profitRate" | "profitPerUnit" | "taxPD" | "costPD" | "primaryShare" | "limitedProfitPD" | "combinedProfitPD" | "hours" | "advantagePD", order: string }>({
   prop: initialSort,
   order: "descending"
 })
@@ -62,6 +63,7 @@ const filtered = computed(() => {
   }
   const seen = new Set<string>()
   const rows = props.rows.filter((row) => {
+    if (beatsStandby.value && props.standbyProfit && row.combinedProfitPD <= props.standbyProfit) return false
     if (betterOnly.value && (row.advantagePD ?? 0) <= 0) return false
     if ((branchesOnly.value && !branched(row)) || (sharedOnly.value && !shared(row))) return false
     if (q && !row.route.some(n => n.step.inputs.some(i => matches(i.hrid))
@@ -102,6 +104,9 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
       <el-checkbox v-model="betterOnly">
         {{ t('只看优于单做末步') }}
       </el-checkbox>
+      <el-checkbox v-if="standbyProfit" v-model="beatsStandby">
+        {{ t('只看优于全天做备用项目') }}
+      </el-checkbox>
       <el-checkbox v-if="hasBranches" v-model="branchesOnly">
         {{ t('只看多根') }}
       </el-checkbox>
@@ -124,7 +129,7 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
     >
       <el-table-column :label="t('展开')" width="58" align="center" type="expand">
         <template #default="{ row }">
-          <RecommendDetails :row="row" :mode="mode" :constrained="constrained" />
+          <RecommendDetails :row="row" :mode="mode" :constrained="constrained" :standby-profit="standbyProfit" />
         </template>
       </el-table-column>
       <el-table-column :label="t('起始物品')" min-width="155">
@@ -159,6 +164,11 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
           <el-tag v-if="shared(row)" type="success" size="small">
             {{ t('共用') }}
           </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="standbyProfit" prop="combinedProfitPD" :label="t('含备用项目的日利润')" min-width="157" align="right" sortable="custom">
+        <template #default="{ row }">
+          <span class="combined-profit">{{ Format.money(row.combinedProfitPD) }}</span>
         </template>
       </el-table-column>
       <el-table-column v-if="constrained" prop="limitedProfitPD" :label="t('受限日利润')" min-width="124" align="right" sortable="custom">

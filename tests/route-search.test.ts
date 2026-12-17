@@ -480,3 +480,59 @@ it("单做末步也受同名起始物品限量，计算全部输入，缺价不�
   const missing = await searchRoutes([mid, end], opts)
   expect(missing.post[0]).toMatchObject({ direct: null, advantagePD: null })
 })
+
+it("备用项目按两种方案各自的剩余时间计算，参与两榜筛选、排名及与单做的比较", async () => {
+  const costly = step("a", ["raw"], 25)
+  costly.inputs[0].price = 100
+  const steps = [costly, step("high", ["a"], 250), step("b", ["raw"], 20), step("low", ["b"], 90)]
+  const limits = { ...options, capital: 120 }
+  const idle = await searchRoutes(steps, limits)
+  const active = await searchRoutes(steps, { ...limits, standbyPD: 900, minDaily: 970 })
+  for (const mode of ["pre", "post"] as const) {
+    expect(idle[mode].map(row => row.finalItem)).toEqual(["low", "high"])
+    expect(active[mode].map(row => row.finalItem)).toEqual(["high"])
+    const row = active[mode][0]
+    const prior = idle[mode][1]
+    expect(row.limitedProfitPD).toBe(prior.limitedProfitPD)
+    expect(row.profitRate).toBe(prior.profitRate)
+    expect(row.combinedProfitPD).toBeCloseTo(row.limitedProfitPD + 810)
+    expect(row.direct?.hours).toBeCloseTo(12)
+    expect(row.direct?.combinedProfitPD).toBeCloseTo(row.direct!.limitedProfitPD + 450)
+    expect(row.advantagePD).toBeCloseTo(prior.advantagePD! + 360)
+  }
+})
+
+it("多根择优先计入备用项目，避免先按受限利润淘汰高时薪分支", async () => {
+  const source = step("x", ["raw"], 10)
+  source.outputs.push({ hrid: "y", count: 1, price: 12, tax: 0.48, main: true })
+  const short = step("short", ["y", "ore"], 1000)
+  short.inputs[1].price = 500
+  const steps = [source, step("goal", ["x"], 100), step("long", ["y"], 90), short]
+  const opts = { ...options, target: "goal", sharedOutputs: true, capital: 80 }
+  const idle = await searchRoutes(steps, opts)
+  const active = await searchRoutes(steps, { ...opts, standbyPD: 1400 })
+  for (const mode of ["pre", "post"] as const) {
+    expect(idle[mode][0].route[2].step.mainItemHrid).toBe("long")
+    const winner = active[mode][0]
+    expect(winner.route[2].step).toBe(short)
+    expect(winner.combinedProfitPD).toBeCloseTo(winner.limitedProfitPD + (1 - winner.hours / 24) * 1400)
+    expect(winner.combinedProfitPD).toBeGreaterThan(idle[mode][0].limitedProfitPD)
+  }
+})
+
+it("备用项目不补齐缺价，不改满负荷结果，货量和资金同时不足时只填一次空余时间", async () => {
+  const mid = step("mid", ["raw"], 10)
+  const end = step("goal", ["mid"], 30)
+  end.inputs[0].price = -1
+  const opts = { ...options, start: "raw", standbyPD: 600 }
+  const full = await searchRoutes([mid, end], opts)
+  const limited = await searchRoutes([mid, end], { ...opts, capital: 60, startLimit: 3, minDaily: 500 })
+  for (const mode of ["pre", "post"] as const) {
+    const row = limited[mode][0]
+    expect(row.hours).toBeCloseTo(6)
+    expect(row.combinedProfitPD).toBeCloseTo(row.limitedProfitPD + 450)
+    expect(row.direct).toBeNull()
+    expect(row.advantagePD).toBeNull()
+    expect(full[mode][0].combinedProfitPD).toBe(full[mode][0].profitPD)
+  }
+})

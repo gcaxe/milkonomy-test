@@ -95,12 +95,14 @@ watch(() => f.excludeItems, (items) => {
   }
 })
 
+const constrained = computed(() => f.capitalM != null || (!!f.start && f.startLimit != null))
 const options = computed(() => ({
   threshold: f.thresholdM * 1e6,
   maxII: f.maxII,
   maxPurpleNodes: f.maxPurpleNodes,
   minDaily: f.minDailyM * 1e6,
   capital: f.capitalM == null ? undefined : f.capitalM * 1e6,
+  standbyPD: constrained.value && f.standbyM != null ? f.standbyM * 1e6 : undefined,
   startLimit: f.start ? f.startLimit ?? undefined : undefined,
   profitRateMin: f.profitRateMin,
   maxPaths: f.pathLimitK * 1000,
@@ -115,8 +117,8 @@ const options = computed(() => ({
   excludeCharms: f.excludeCharms,
   excludeItems: f.excludeItems.filter(hrid => hrid && hrid !== f.start)
 }))
-const constrained = computed(() => options.value.capital != null || options.value.startLimit != null)
 const valid = computed(() => (!enhancing.value || (Number.isInteger(f.enhanceLevel) && Number.isInteger(f.protectLevel) && f.protectLevel <= f.enhanceLevel))
+  && (options.value.standbyPD == null || (Number.isFinite(options.value.standbyPD) && options.value.standbyPD >= 0))
   && [options.value.capital, options.value.startLimit].every(v => v == null || (Number.isFinite(v) && v > 0))
   && (f.specialty !== "two" || Number.isFinite(f.minShare))
   && [f.thresholdM, f.maxII, f.maxPurpleNodes, f.minDailyM, f.profitRateMin, f.pathLimitK].every(Number.isFinite))
@@ -263,8 +265,17 @@ async function start() {
         <el-form-item :label="t('起始物品可购数量')">
           <el-input-number :key="f.start" v-model="f.startLimit" :min="0" :controls="false" :disabled="!f.start" :placeholder="f.start ? t('留空不限') : t('先选起始物品')" />
         </el-form-item>
+        <el-form-item v-if="constrained" :label="t('备用项目日利润（M）')">
+          <el-input-number v-model="f.standbyM" :min="0" :controls="false" placeholder="0" />
+        </el-form-item>
         <div v-if="constrained" class="hint constraint-note">
-          {{ t('按资金和货量可支持的工时筛选和排名。按一次备料、当天不回款、空余时间无收益估算。') }}
+          <template v-if="options.standbyPD">
+            {{ t('按含备用项目的日利润筛选和排名。两榜使用同一备用收益，假设另行备料。') }}
+            {{ t('一次备料，当天不回款。剩余时间按备用项目日利润等比例折算，未计切换损耗。') }}
+          </template>
+          <template v-else>
+            {{ t('按资金和货量可支持的工时筛选和排名。按一次备料、当天不回款、空余时间无收益估算。') }}
+          </template>
         </div>
       </el-form>
       <div class="toolbar">
@@ -305,7 +316,7 @@ async function start() {
         {{ t('多步配方搜索说明') }}
       </details>
     </el-card>
-    <RecommendTable v-if="run && !computing" :rows="run.result[mode]" :mode="mode" :primary="primary" :constrained="constrained" />
+    <RecommendTable v-if="run && !computing" :rows="run.result[mode]" :mode="mode" :primary="primary" :constrained="constrained" :standby-profit="options.standbyPD" />
     <ExcludeItemsPanel v-model="f.excludeItems" :disabled="computing" />
   </div>
 </template>

@@ -1,4 +1,4 @@
-import { coverage } from "./supplies"
+import { coverage, withStandby } from "./supplies"
 
 export const craftSkills = ["cheesesmithing", "crafting", "tailoring"] as const
 export const searchSkills = [...craftSkills, "cooking", "brewing", "alchemy"] as const
@@ -24,6 +24,7 @@ export interface SearchOptions {
   maxPaths: number
   minDaily: number
   capital?: number
+  standbyPD?: number
   startLimit?: number
   profitRateMin: number
   target?: string
@@ -72,6 +73,7 @@ export interface ExtraLink {
 interface DirectEstimate {
   hours: number
   limitedProfitPD: number
+  combinedProfitPD: number
 }
 
 export interface Match {
@@ -82,6 +84,7 @@ export interface Match {
   primaryShare: number
   hours: number
   limitedProfitPD: number
+  combinedProfitPD: number
   startPD: number
   route: RouteNode[]
   startItem: string
@@ -406,8 +409,8 @@ function branchRanking(options: SearchOptions) {
     const fraction = Math.min(coverage(options.capital, totals.cost * runs), coverage(options.startLimit, demand * runs))
     const before = totals.revenue - totals.cost
     const after = before - totals.tax
-    const pre = before * runs * fraction
-    const post = after * runs * fraction
+    const pre = withStandby(before * runs * fraction, fraction, options.standbyPD)
+    const post = withStandby(after * runs * fraction, fraction, options.standbyPD)
     const minProfit = totals.cost * options.profitRateMin / 100
     const usePre = pre > preFloor && pre >= options.minDaily && before > minProfit
     const usePost = post > postFloor && post >= options.minDaily && after > minProfit
@@ -576,7 +579,8 @@ function directEstimate(step: Step, mode: TaxMode, options: SearchOptions): Dire
     : 0
   const fraction = Math.min(coverage(options.capital, cost * DAY / step.time), coverage(options.startLimit, demand * DAY / step.time))
   const daily = (revenue - cost - (mode === "post" ? tax : 0)) * DAY / step.time
-  return { hours: 24 * fraction, limitedProfitPD: daily * fraction }
+  const limitedProfitPD = daily * fraction
+  return { hours: 24 * fraction, limitedProfitPD, combinedProfitPD: withStandby(limitedProfitPD, fraction, options.standbyPD) }
 }
 
 function leaderboard(mode: TaxMode, options: SearchOptions) {
@@ -585,16 +589,17 @@ function leaderboard(mode: TaxMode, options: SearchOptions) {
   let floor = -Infinity
   let count = 0
   function trim() {
-    rows.sort((a, b) => b.limitedProfitPD - a.limitedProfitPD)
+    rows.sort((a, b) => b.combinedProfitPD - a.combinedProfitPD)
     if (rows.length > RESULT_LIMIT) rows.length = RESULT_LIMIT
-    if (rows.length === RESULT_LIMIT) floor = rows[RESULT_LIMIT - 1].limitedProfitPD
+    if (rows.length === RESULT_LIMIT) floor = rows[RESULT_LIMIT - 1].combinedProfitPD
     return rows
   }
   function add({ parts, totals, extra, savedTax }: Candidate, finalPin: number) {
     const profit = totals.revenue - totals.cost - (mode === "post" ? totals.tax : 0)
     const profitRate = totals.cost > 0 ? profit / totals.cost : 0
     const profitPD = profit * DAY / totals.time
-    if (!(profitPD >= options.minDaily && profitRate > options.profitRateMin / 100)) return
+    // 填写备用项目后，只有算出可做工时才能用最低日利润筛选。利润率始终只看整链。
+    if (!(profitRate > options.profitRateMin / 100) || (!options.standbyPD && profitPD < options.minDaily)) return
     const primaryShare = primaryTime(parts, options.primary) / totals.time
     if (!validShare(primaryShare, options)) return
     const final = parts[0].step.outputs[finalPin]
@@ -609,21 +614,23 @@ function leaderboard(mode: TaxMode, options: SearchOptions) {
     const costPD = totals.cost * DAY / totals.time
     const fraction = Math.min(coverage(options.capital, costPD), coverage(options.start === startItem ? options.startLimit : undefined, startPD))
     const limitedProfitPD = fraction * profitPD
-    if (!(fraction > 0 && limitedProfitPD >= options.minDaily)) return
+    const combinedProfitPD = withStandby(limitedProfitPD, fraction, options.standbyPD)
+    if (!(fraction > 0 && combinedProfitPD >= options.minDaily)) return
     count++
-    if (limitedProfitPD <= floor) return
+    if (combinedProfitPD <= floor) return
     const root = parts[0].step
     let direct = directByStep.get(root)
     if (direct === undefined) {
       direct = directEstimate(root, mode, options)
       directByStep.set(root, direct)
     }
-    const difference = direct == null ? null : limitedProfitPD - direct.limitedProfitPD
+    const difference = direct == null ? null : combinedProfitPD - direct.combinedProfitPD
     rows.push({
       direct,
       advantagePD: difference != null && Math.abs(difference) < 1e-6 ? 0 : difference,
       hours: 24 * fraction,
       limitedProfitPD,
+      combinedProfitPD,
       startPD,
       route: parts.slice(),
       extra,

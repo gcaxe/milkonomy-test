@@ -18,7 +18,7 @@ import { balanceAndMutate } from "../utils/balance"
 import { dailyOutputs } from "../utils/outputs"
 import { decodePlanCode } from "../utils/planCode"
 import { loadRecipes } from "../utils/planStore"
-import { planSupplies } from "../utils/supplies"
+import { planSupplies, withStandby } from "../utils/supplies"
 
 // 触发 player store 初始化（buffs/装备/等级），配平计算与多步蓝图同源
 const player = usePlayerStore()
@@ -38,10 +38,8 @@ const result = ref<BalanceResult | null>(null)
 const analyzedPlan = ref<MultistepPlan | null>(null)
 const error = ref("")
 const limits = ref<SupplyLimits>({ quantities: {} })
-const standbyM = ref<number>()
 function resetLimits(initial?: SupplyLimits) {
   limits.value = initial ?? { quantities: {} }
-  standbyM.value = undefined
 }
 
 function refreshPlans() {
@@ -281,7 +279,7 @@ const shoppingRows = computed(() => supply.value.items.map((item) => {
   }
 }))
 const limitedProfit = computed(() => supply.value.missing ? null : (result.value?.dailyProfit ?? 0) * supply.value.fraction)
-const combinedProfit = computed(() => limitedProfit.value == null ? null : limitedProfit.value + (standbyM.value ?? 0) * 1e6 * (1 - supply.value.fraction))
+const combinedProfit = computed(() => limitedProfit.value == null ? null : withStandby(limitedProfit.value, supply.value.fraction, (limits.value.standbyM ?? 0) * 1e6))
 
 const priceDrop = ref(5)
 const incomeAtRisk = computed(() => leafRows.value
@@ -474,7 +472,7 @@ function leafTagText(row: LeafRow) {
             <el-input-number v-model="limits.capitalM" :min="0" :controls="false" :placeholder="t('留空不限')" />
           </label>
           <label>{{ t('备用项目日利润（M）') }}
-            <el-input-number v-model="standbyM" :min="0" :controls="false" placeholder="0" />
+            <el-input-number v-model="limits.standbyM" :min="0" :controls="false" placeholder="0" />
           </label>
           <span>{{ t('满负荷备料费') }} <strong>{{ supply.missing ? '—' : money(supply.costPD) }}</strong></span>
           <span v-if="supply.budgetLimited" class="negative">{{ t('资金不足一天') }}</span>
@@ -482,7 +480,7 @@ function leafTagText(row: LeafRow) {
         <div class="supply-summary toolbar">
           <span>{{ t('可做工时') }} <strong>{{ supply.missing ? '—' : supply.fraction ? costTime(86400e9 * supply.fraction) : '0h' }}</strong></span>
           <span>{{ t('受限日利润') }} <strong>{{ money(limitedProfit) }}</strong></span>
-          <span v-if="standbyM">{{ t('含备用项目的日利润') }} <strong>{{ money(combinedProfit) }}</strong></span>
+          <span v-if="limits.standbyM">{{ t('含备用项目的日利润') }} <strong>{{ money(combinedProfit) }}</strong></span>
           <span v-if="supply.missing" class="negative">{{ t('外购原料缺价，请先补全买价') }}</span>
         </div>
         <el-table :data="shoppingRows" row-key="key" size="small">

@@ -32,6 +32,7 @@ export const useMultistepRecommendStore = defineStore("multistep-recommend", () 
     craft: "crafting" as SearchSkill,
     minShare: 0,
     capitalM: undefined as number | undefined,
+    standbyM: undefined as number | undefined,
     startLimit: undefined as number | undefined,
     enhanceLevel: 10,
     protectLevel: 7,

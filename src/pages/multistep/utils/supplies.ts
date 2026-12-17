@@ -17,7 +17,13 @@ export function coverage(available: number | undefined | null, needed: number) {
   return available == null || !(needed > 0) ? 1 : Math.min(1, Math.max(0, available) / needed)
 }
 
+/** 两个项目分别备料，只将未用工时折算为备用项目利润。 */
+export function withStandby(limitedProfitPD: number, fraction: number, standbyPD = 0) {
+  return limitedProfitPD + (1 - fraction) * standbyPD
+}
+
 export interface SupplyLimits {
+  standbyM?: number
   capitalM?: number
   quantities: Record<string, number | undefined>
 }

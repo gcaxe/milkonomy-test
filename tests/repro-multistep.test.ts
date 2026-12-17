@@ -819,6 +819,7 @@ it("单修炼金可找到两种催化剂分解海盗精炼碎片，再点金海�
       ...searchDefaults,
       start: row.startItem,
       startLimit: row.startPD / 3,
+      standbyPD: 12e6,
       target: row.finalItem,
       maxPurpleNodes: 2,
       maxII: 2
@@ -827,7 +828,8 @@ it("单修炼金可找到两种催化剂分解海盗精炼碎片，再点金海�
     expect(capped.hours).toBeCloseTo(8)
     expect(capped.direct?.hours).toBe(24)
     expect(capped.direct?.limitedProfitPD).toBeCloseTo(compare.direct!, 2)
-    expect(capped.advantagePD).toBeCloseTo(row.profitPD / 3 - compare.direct!, 2)
+    expect(capped.combinedProfitPD).toBeCloseTo(row.profitPD / 3 + 8e6, 2)
+    expect(capped.advantagePD).toBeCloseTo(row.profitPD / 3 + 8e6 - compare.direct!, 2)
     const coins = dailyOutputs(plan, result).find(o => o.hrid === "/items/coin")!
     expect(coins.perDay).toBeCloseTo(coins.revenueDay)
     expect(row.taxPD).toBeCloseTo((row.profitPD + row.costPD - coins.revenueDay) * 0.04 / 0.96, 2)

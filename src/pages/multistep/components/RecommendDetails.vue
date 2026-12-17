@@ -14,7 +14,7 @@ import { compareProcessing } from "../utils/routeSearch"
 import { purchaseKey } from "../utils/supplies"
 import TimeSharePanel from "./TimeSharePanel.vue"
 
-const props = defineProps<{ row: Match, mode: TaxMode, constrained: boolean }>()
+const props = defineProps<{ row: Match, mode: TaxMode, constrained: boolean, standbyProfit?: number }>()
 const { t } = useI18n()
 const router = useRouter()
 const store = useMultistepRecommendStore()
@@ -54,7 +54,7 @@ function checkup() {
   const { capitalM, start, startLimit } = store.filters
   store.checkupPlan = {
     plan: { ...plan, name: getTrans(getItemDetailOf(props.row.finalItem).name) + (enhance.value ? ` +${enhance.value.enhanceLevel}` : "") },
-    limits: { capitalM, quantities: start && startLimit != null ? { [purchaseKey(start)]: startLimit } : {} }
+    limits: { capitalM, standbyM: props.standbyProfit ? props.standbyProfit / 1e6 : undefined, quantities: start && startLimit != null ? { [purchaseKey(start)]: startLimit } : {} }
   }
   router.push({ name: "MultistepCheckup" })
 }
@@ -82,12 +82,18 @@ async function copyCode(code: string) {
     </div>
     <div v-if="constrained" class="overview compare limited-compare">
       <strong>{{ t('受限对照') }} · {{ mode === 'post' ? t('税后') : t('税前') }}</strong>
-      <span>{{ t('整链日利润') }} {{ Format.money(row.limitedProfitPD) }}（{{ Format.costTime(row.hours * 3600e9) }}）</span>
-      <span>{{ t('只做目标末步') }} {{ dailyProfit(row.direct?.limitedProfitPD ?? null) }}<template v-if="row.direct">（{{ Format.costTime(row.direct.hours * 3600e9) }}）</template></span>
+      <span>{{ standbyProfit ? t('整链加备用项目') : t('整链日利润') }} {{ Format.money(row.combinedProfitPD) }}（{{ Format.costTime(row.hours * 3600e9) }}）</span>
+      <span>{{ standbyProfit ? t('目标末步加备用项目') : t('只做目标末步') }} {{ dailyProfit(row.direct?.combinedProfitPD ?? null) }}<template v-if="row.direct">（{{ Format.costTime(row.direct.hours * 3600e9) }}）</template></span>
       <span>{{ t('整链日利润差额') }}
         <strong :class="{ loss: (row.advantagePD ?? 0) < 0 }">{{ (row.advantagePD ?? 0) > 0 ? '+' : '' }}{{ dailyProfit(row.advantagePD) }}</strong>
       </span>
-      <small>{{ t('整链和单做按各自的采购需求计算可做工时，剩余时间不计收益。') }}</small>
+      <template v-if="standbyProfit">
+        <span>{{ t('比全天做备用项目') }}
+          <strong :class="{ loss: row.combinedProfitPD < standbyProfit }">{{ row.combinedProfitPD > standbyProfit ? '+' : '' }}{{ Format.money(row.combinedProfitPD - standbyProfit) }}</strong>
+        </span>
+        <small>{{ t('括号内是主项目工时，两种方案分别用备用项目补足剩余时间。') }}</small>
+      </template>
+      <small v-else>{{ t('整链和单做按各自的采购需求计算可做工时，剩余时间不计收益。') }}</small>
     </div>
     <div class="overview compare">
       <strong>{{ t('满负荷对照') }} · {{ mode === 'post' ? t('税后') : t('税前') }}</strong>
