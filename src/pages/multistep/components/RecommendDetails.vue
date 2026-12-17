@@ -14,7 +14,7 @@ import { compareProcessing } from "../utils/routeSearch"
 import { purchaseKey } from "../utils/supplies"
 import TimeSharePanel from "./TimeSharePanel.vue"
 
-const props = defineProps<{ row: Match, mode: TaxMode }>()
+const props = defineProps<{ row: Match, mode: TaxMode, constrained: boolean }>()
 const { t } = useI18n()
 const router = useRouter()
 const store = useMultistepRecommendStore()
@@ -80,6 +80,15 @@ async function copyCode(code: string) {
         {{ t('多步路线体检') }}
       </el-button>
     </div>
+    <div v-if="constrained" class="overview compare limited-compare">
+      <strong>{{ t('受限对照') }} · {{ mode === 'post' ? t('税后') : t('税前') }}</strong>
+      <span>{{ t('整链日利润') }} {{ Format.money(row.limitedProfitPD) }}（{{ Format.costTime(row.hours * 3600e9) }}）</span>
+      <span>{{ t('只做目标末步') }} {{ dailyProfit(row.direct?.limitedProfitPD ?? null) }}<template v-if="row.direct">（{{ Format.costTime(row.direct.hours * 3600e9) }}）</template></span>
+      <span>{{ t('整链日利润差额') }}
+        <strong :class="{ loss: (row.advantagePD ?? 0) < 0 }">{{ (row.advantagePD ?? 0) > 0 ? '+' : '' }}{{ dailyProfit(row.advantagePD) }}</strong>
+      </span>
+      <small>{{ t('整链和单做按各自的采购需求计算可做工时，剩余时间不计收益。') }}</small>
+    </div>
     <div class="overview compare">
       <strong>{{ t('满负荷对照') }} · {{ mode === 'post' ? t('税后') : t('税前') }}</strong>
       <span>{{ t('只做目标末步') }}（{{ getTrans(getItemDetailOf(row.route[0].step.mainItemHrid).name) }} · {{ actionLabel(0) }}）{{ dailyProfit(comparison.direct) }}</span>
@@ -90,7 +99,6 @@ async function copyCode(code: string) {
     <div class="overview">
       <span>{{ t('起始物品日需求') }} {{ getTrans(getItemDetailOf(row.startItem).name) }} × {{ Format.number(row.startPD, 3) }}</span>
       <span v-if="enhance && enhance.protectLevel < enhance.enhanceLevel">{{ t('保护材料') }} {{ getTrans(getItemDetailOf(enhance.protectionHrid).name) }} · {{ t('起保等级') }} +{{ enhance.protectLevel }}</span>
-      <span v-if="row.hours < 24">{{ t('可做工时') }} {{ Format.costTime(row.hours * 3600e9) }} · {{ t('受限日利润') }} {{ Format.money(row.limitedProfitPD) }}</span>
     </div>
     <div class="overview">
       <strong>{{ t('主要产物日收入或估值') }}</strong>

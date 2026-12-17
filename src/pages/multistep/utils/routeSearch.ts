@@ -69,7 +69,14 @@ export interface ExtraLink {
   rainbow: boolean
 }
 
+interface DirectEstimate {
+  hours: number
+  limitedProfitPD: number
+}
+
 export interface Match {
+  direct: DirectEstimate | null
+  advantagePD: number | null
   extra: ExtraLink[]
   savedTaxPD: number
   primaryShare: number
@@ -560,8 +567,21 @@ function startDemand(parts: Part[], extra: ExtraLink[], hrid: string) {
   return amount
 }
 
+/** 单做目标末步时，原料全部外购。只有该动作也消耗了限量物品，才按实际需求限制工时。 */
+function directEstimate(step: Step, mode: TaxMode, options: SearchOptions): DirectEstimate | null {
+  const { cost, revenue, tax, missing } = indexStep(step, 0)
+  if (missing) return null
+  const demand = options.start && options.startLimit != null
+    ? step.inputs.reduce((sum, item) => sum + (item.hrid === options.start ? item.count : 0), 0)
+    : 0
+  const fraction = Math.min(coverage(options.capital, cost * DAY / step.time), coverage(options.startLimit, demand * DAY / step.time))
+  const daily = (revenue - cost - (mode === "post" ? tax : 0)) * DAY / step.time
+  return { hours: 24 * fraction, limitedProfitPD: daily * fraction }
+}
+
 function leaderboard(mode: TaxMode, options: SearchOptions) {
   const rows: Match[] = []
+  const directByStep = new Map<Step, DirectEstimate | null>()
   let floor = -Infinity
   let count = 0
   function trim() {
@@ -592,7 +612,16 @@ function leaderboard(mode: TaxMode, options: SearchOptions) {
     if (!(fraction > 0 && limitedProfitPD >= options.minDaily)) return
     count++
     if (limitedProfitPD <= floor) return
+    const root = parts[0].step
+    let direct = directByStep.get(root)
+    if (direct === undefined) {
+      direct = directEstimate(root, mode, options)
+      directByStep.set(root, direct)
+    }
+    const difference = direct == null ? null : limitedProfitPD - direct.limitedProfitPD
     rows.push({
+      direct,
+      advantagePD: difference != null && Math.abs(difference) < 1e-6 ? 0 : difference,
       hours: 24 * fraction,
       limitedProfitPD,
       startPD,

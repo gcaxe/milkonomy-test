@@ -17,6 +17,7 @@ const query = ref("")
 const grouping = ref("all")
 const branchesOnly = ref(false)
 const sharedOnly = ref(false)
+const betterOnly = ref(false)
 function branched(row: Match) {
   return row.extra.some(e => !e.rainbow)
 }
@@ -31,12 +32,13 @@ const groups = computed(() => {
   return choices
 })
 const initialSort = props.constrained ? "limitedProfitPD" : "profitPD"
-const sort = ref<{ prop: "profitPD" | "profitPH" | "profitRate" | "profitPerUnit" | "taxPD" | "costPD" | "primaryShare" | "limitedProfitPD" | "hours", order: string }>({
+const sort = ref<{ prop: "profitPD" | "profitPH" | "profitRate" | "profitPerUnit" | "taxPD" | "costPD" | "primaryShare" | "limitedProfitPD" | "hours" | "advantagePD", order: string }>({
   prop: initialSort,
   order: "descending"
 })
 const columns = [
   ["profitPD", "满负荷日利润"],
+  ["advantagePD", "比单做末步 / 天"],
   ["profitPH", "利润 / h"],
   ["profitRate", "利润率"],
   ["costPD", "成本 / 天"],
@@ -60,6 +62,7 @@ const filtered = computed(() => {
   }
   const seen = new Set<string>()
   const rows = props.rows.filter((row) => {
+    if (betterOnly.value && (row.advantagePD ?? 0) <= 0) return false
     if ((branchesOnly.value && !branched(row)) || (sharedOnly.value && !shared(row))) return false
     if (q && !row.route.some(n => n.step.inputs.some(i => matches(i.hrid))
       || n.step.outputs.some(o => o.main && o.count > 0 && matches(o.hrid)))) {
@@ -75,7 +78,15 @@ const filtered = computed(() => {
   })
   // Element Plus 内置排序只会重排传入的当前页，必须先排序后分页。
   const { prop, order } = sort.value
-  if (order) rows.sort((a, b) => (a[prop] - b[prop]) * (order === "ascending" ? 1 : -1))
+  if (order) {
+    rows.sort((a, b) => {
+      const left = a[prop]
+      const right = b[prop]
+      // 缺报价无法比较，两个排序方向都放在最后。
+      if (left == null || right == null) return Number(left == null) - Number(right == null)
+      return (left - right) * (order === "ascending" ? 1 : -1)
+    })
+  }
   return rows
 })
 watch(filtered, () => {
@@ -88,6 +99,9 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
   <el-card class="mt-5">
     <div v-if="rows.length" class="tools">
       <el-input v-model="query" clearable :placeholder="t('筛选原料或成品，支持拼音')" style="width: 240px" />
+      <el-checkbox v-model="betterOnly">
+        {{ t('只看优于单做末步') }}
+      </el-checkbox>
       <el-checkbox v-if="hasBranches" v-model="branchesOnly">
         {{ t('只看多根') }}
       </el-checkbox>
@@ -110,7 +124,7 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
     >
       <el-table-column :label="t('展开')" width="58" align="center" type="expand">
         <template #default="{ row }">
-          <RecommendDetails :row="row" :mode="mode" />
+          <RecommendDetails :row="row" :mode="mode" :constrained="constrained" />
         </template>
       </el-table-column>
       <el-table-column :label="t('起始物品')" min-width="155">
@@ -162,9 +176,14 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
           {{ Format.percent(row.primaryShare) }}
         </template>
       </el-table-column>
-      <el-table-column v-for="[prop, label] in columns" :key="prop" :prop="prop" :label="t(label)" align="right" min-width="114" sortable="custom">
+      <el-table-column v-for="[prop, label] in columns" :key="prop" :prop="prop" :label="t(label)" align="right" :min-width="prop === 'advantagePD' ? 138 : 114" sortable="custom">
         <template #default="{ row }">
-          {{ prop === 'profitRate' ? Format.percent(row[prop]) : Format.money(row[prop]) }}
+          <span v-if="prop === 'advantagePD'" class="advantage" :class="{ loss: row.advantagePD < 0 }">
+            {{ row.advantagePD == null ? '—' : (row.advantagePD > 0 ? '+' : '') + Format.money(row.advantagePD) }}
+          </span>
+          <template v-else>
+            {{ prop === 'profitRate' ? Format.percent(row[prop]) : Format.money(row[prop]) }}
+          </template>
         </template>
       </el-table-column>
     </el-table>
@@ -175,6 +194,9 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
 </template>
 
 <style lang="scss" scoped>
+.advantage.loss {
+  color: var(--el-color-danger);
+}
 .branch-products {
   color: var(--el-text-color-secondary);
   font-size: 12px;

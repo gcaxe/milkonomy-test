@@ -447,3 +447,36 @@ it("按各末端产物分组区分副产物去向，忽略调价、顺序、平�
   branch.outputs[1].hrid = "another"
   expect(routeProductsKey(multi)).not.toBe(key)
 })
+
+it("受限日利润与单做末步分别计算工时，原料缺货会反转满负荷结论", async () => {
+  const mid = step("mid", ["raw"], 60)
+  const end = step("end", ["mid"], 100)
+  end.inputs[0].price = 60
+  const full = await searchRoutes([mid, end], options)
+  const limited = await searchRoutes([mid, end], { ...options, start: "raw", startLimit: 1, capital: 360 })
+  for (const mode of ["pre", "post"] as const) {
+    const price = mode === "pre" ? 100 : 96
+    const row = limited[mode][0]
+    expect(row.hours).toBeCloseTo(2)
+    expect(row.direct?.hours).toBeCloseTo(6)
+    expect(row.direct?.limitedProfitPD).toBeCloseTo((price - 60) * 6)
+    expect(row.advantagePD).toBeCloseTo(price - 10 - (price - 60) * 6)
+    expect(row.advantagePD).toBeLessThan(0)
+    expect(full[mode][0].advantagePD).toBeGreaterThan(0)
+    expect(full[mode][0].advantagePD).toBeCloseTo(compareProcessing(row, mode).difference!)
+  }
+})
+
+it("单做末步也受同名起始物品限量，计算全部输入，缺价不列为更高收益", async () => {
+  const mid = step("mid", ["raw"], 40)
+  const end = step("goal", ["mid", "raw"], 100)
+  end.inputs[1].count = 0.25
+  end.inputs.push({ hrid: "raw", price: 10, count: 0.75, auto: true })
+  const opts = { ...options, start: "raw", startLimit: 6 }
+  const { post } = await searchRoutes([mid, end], opts)
+  expect(post[0].direct?.hours).toBeCloseTo(6)
+  expect(post[0].direct?.limitedProfitPD).toBeCloseTo((96 - 20) * 6)
+  end.inputs[0].price = -1
+  const missing = await searchRoutes([mid, end], opts)
+  expect(missing.post[0]).toMatchObject({ direct: null, advantagePD: null })
+})
