@@ -119,7 +119,7 @@ interface NodeRecipe {
 }
 
 /** pin id → 索引（`${nodeId}:out:main` → 0，`${nodeId}:in:2` → 2） */
-function pinIndexOf(pinId: string): number {
+export function pinIndexOf(pinId: string): number {
   const seg = pinId.split(":").pop() ?? "main"
   return seg === "main" ? 0 : Number(seg)
 }
@@ -134,7 +134,7 @@ function matchPinsInOrder(pins: { hrid: string, level?: number }[], entries: { h
   })
 }
 
-function buildNodeRecipe(n: GraphNode, mainLevel: number = 0): NodeRecipe | null {
+export function buildNodeRecipe(n: GraphNode, mainLevel: number = 0): NodeRecipe | null {
   if (!isFuncResolved(n)) return null
   if (n.funcClass === "C") {
     const r = resolveEnhanceRecipe(n)
