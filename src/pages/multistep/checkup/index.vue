@@ -19,6 +19,7 @@ import { dailyOutputs } from "../utils/outputs"
 import { decodePlanCode } from "../utils/planCode"
 import { loadRecipes } from "../utils/planStore"
 import { planSupplies, withStandby } from "../utils/supplies"
+import RiskPanel from "./RiskPanel.vue"
 
 // 触发 player store 初始化（buffs/装备/等级），配平计算与多步蓝图同源
 const player = usePlayerStore()
@@ -530,6 +531,8 @@ function leafTagText(row: LeafRow) {
           {{ t('一次备料，当天不回款。剩余时间按备用项目日利润等比例折算，未计切换损耗。') }}
         </p>
       </el-card>
+
+      <RiskPanel v-if="analyzedPlan" :plan="analyzedPlan" :result="result" :limits="limits" :batches="batchesPerDay * supply.fraction" />
 
       <el-card class="mb-4">
         <template #header>

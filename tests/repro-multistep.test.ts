@@ -729,6 +729,13 @@ it("4% 税：紫催太阳石→制造贤者之石碎片→紫催转化，按 10 
   const { prepareRisk } = await import("@/pages/multistep/utils/riskPlan")
   const { simulateRisk } = await import("@/pages/multistep/utils/riskStats")
   const risk = prepareRisk(plan, result, { quantities: {} })
+  // 快照与回归预设下成功率 60%。同物返还会重试，去掉返还后每颗净消耗才对应一次独立抽取。
+  const small = await simulateRisk(random => risk.sample(1000, random))
+  const noStone = (1 - 0.6 * 0.001 / (1 - 0.6 * 0.449)) ** 1000
+  const idle = (id: string) => small.idle[result.steps.findIndex(s => s.funcId === id)]
+  expect(idle("f2")).toBe(0)
+  expect(idle("f1")).toBe(idle("f0"))
+  expect(Math.abs(idle("f1") - noStone)).toBeLessThan(5 * Math.sqrt(noStone * (1 - noStone) / small.validation.length))
   const quantity = 10000
   const stats = await simulateRisk(random => risk.sample(quantity, random))
   expect(Math.abs(stats.mean - quantity * result.profit)).toBeLessThan(5 * stats.sigma / Math.sqrt(stats.estimate.length))
