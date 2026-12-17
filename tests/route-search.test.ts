@@ -1,6 +1,6 @@
 import type { SearchOptions, Step } from "@/pages/multistep/utils/routeSearch"
 import { expect, it } from "vitest"
-import { compareProcessing, internalTransfers, routeShapeKey, searchRoutes } from "@/pages/multistep/utils/routeSearch"
+import { branchProducts, compareProcessing, internalTransfers, routeProductsKey, routeShapeKey, searchRoutes } from "@/pages/multistep/utils/routeSearch"
 
 const options: SearchOptions = {
   threshold: 0,
@@ -423,4 +423,27 @@ it("交错搜索复用动作时主修、供料和自动消耗的货量限制互�
   expect(b.post[0].route[2].step).toBe(crafting)
   expect(b.post[0]).toMatchObject({ startPD: 8, hours: 18, costPD: 80 })
   expect(c.post).toHaveLength(0)
+})
+
+it("按各末端产物分组区分副产物去向，忽略调价、顺序、平凡掉落和催化剂档位", async () => {
+  const upstream = step("x", ["raw"], 10)
+  upstream.outputs.push({ hrid: "y", count: 1, price: 5, tax: 0.2, main: true })
+  const branch = step("secondary", ["y"], 20)
+  branch.outputs.push(
+    { hrid: "shared", count: 2, price: 15, tax: 0.6, main: true },
+    { hrid: "drop", count: 1, price: 80, tax: 3.2, main: false }
+  )
+  const { post } = await searchRoutes([upstream, step("goal", ["x"], 100), branch], { ...options, target: "goal", sharedOutputs: true })
+  const multi = post.find(row => row.extra.length)!
+  const simple = post.find(row => !row.extra.length)!
+  const key = routeProductsKey(multi)
+  expect(key).not.toBe(routeProductsKey(simple))
+  expect(branchProducts(multi)).toEqual([["shared", "secondary"]])
+  branch.outputs[0].price = 40
+  branch.outputs.reverse()
+  branch.catalystRank = 2
+  expect(branchProducts(multi)).toEqual([["secondary", "shared"]])
+  expect(routeProductsKey(multi)).toBe(key)
+  branch.outputs[1].hrid = "another"
+  expect(routeProductsKey(multi)).not.toBe(key)
 })

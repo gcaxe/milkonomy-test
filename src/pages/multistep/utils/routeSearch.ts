@@ -732,6 +732,24 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
   }
 }
 
+/** 其余末端按主要产物的预期销售额排序。保留同一末端的全部主要产物，不含平凡掉落。 */
+export function branchProducts(match: Match) {
+  return match.route.filter((node, i) => i > 0 && node.consumer < 0).map(({ step }) => {
+    const values = new Map<string, number>()
+    for (const item of step.outputs) {
+      if (!item.main || !(item.count > 0)) continue
+      values.set(item.hrid, (values.get(item.hrid) ?? 0) + item.price * item.count)
+    }
+    return [...values.keys()].sort((a, b) => values.get(b)! - values.get(a)!)
+  })
+}
+
+/** 价格变化、引脚顺序、催化剂档位不影响同组成品的归类。 */
+export function routeProductsKey(match: Match) {
+  const branches = branchProducts(match).map(items => JSON.stringify(items.sort())).sort()
+  return JSON.stringify([match.startItem, match.finalItem, match.route[0].step.enhance?.enhanceLevel, branches])
+}
+
 /** 忽略催化剂的档位，保留每个动作、输入输出引脚、彩虹连线和强化设置。 */
 export function routeShapeKey(match: Match) {
   return JSON.stringify([

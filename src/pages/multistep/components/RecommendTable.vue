@@ -6,7 +6,7 @@ import { computed, ref, watch } from "vue"
 import { getItemDetailOf } from "@/common/apis/game"
 import { pinyinOf } from "@/common/utils/pinyin"
 import { getTrans } from "@/locales"
-import { routeShapeKey } from "../utils/routeSearch"
+import { branchProducts, routeProductsKey, routeShapeKey } from "../utils/routeSearch"
 import RecommendDetails from "./RecommendDetails.vue"
 
 const props = defineProps<{ rows: Match[], mode: TaxMode, primary?: string, constrained: boolean }>()
@@ -25,7 +25,11 @@ function shared(row: Match) {
 }
 const hasBranches = computed(() => props.rows.some(branched))
 const hasShared = computed(() => props.rows.some(shared))
-const groups = [["all", "全部路线"], ["steps", "相同步骤和连线"], ["ends", "相同起点和成品"]]
+const groups = computed(() => {
+  const choices = [["all", "全部路线"], ["steps", "相同步骤和连线"], ["ends", "相同起点和成品"]]
+  if (hasBranches.value) choices.push(["products", "相同起点和各末端产物"])
+  return choices
+})
 const initialSort = props.constrained ? "limitedProfitPD" : "profitPD"
 const sort = ref<{ prop: "profitPD" | "profitPH" | "profitRate" | "profitPerUnit" | "taxPD" | "costPD" | "primaryShare" | "limitedProfitPD" | "hours", order: string }>({
   prop: initialSort,
@@ -62,7 +66,9 @@ const filtered = computed(() => {
       return false
     }
     if (grouping.value === "all") return true
-    const pair = grouping.value === "steps" ? routeShapeKey(row) : `${row.startItem}>${row.finalItem}`
+    const pair = grouping.value === "steps"
+      ? routeShapeKey(row)
+      : grouping.value === "products" ? routeProductsKey(row) : `${row.startItem}>${row.finalItem}`
     if (seen.has(pair)) return false
     seen.add(pair)
     return true
@@ -121,6 +127,13 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
             <ItemIcon :hrid="row.finalItem" :width="24" :height="24" />
             {{ itemName(row.finalItem) }}<strong v-if="row.route[0].step.enhance">+{{ row.route[0].step.enhance.enhanceLevel }}</strong>
           </div>
+          <template v-if="branched(row)">
+            <div v-for="(products, index) in branchProducts(row)" :key="index" class="branch-products">
+              <el-tooltip v-if="products.length" :content="products.map(itemName).join(' · ')" :disabled="products.length === 1">
+                <span>{{ t('分支') }} · {{ itemName(products[0]) }}<template v-if="products.length > 1"> +{{ products.length - 1 }}</template></span>
+              </el-tooltip>
+            </div>
+          </template>
         </template>
       </el-table-column>
       <el-table-column :label="t('步数')" width="78" align="center">
@@ -162,6 +175,10 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
 </template>
 
 <style lang="scss" scoped>
+.branch-products {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
 .group-note {
   color: var(--el-text-color-regular);
   font-size: 13px;

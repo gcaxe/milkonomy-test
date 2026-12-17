@@ -767,6 +767,7 @@ export default {
   "全部路线": "All routes",
   "相同步骤和连线": "Group by steps and links",
   "相同起点和成品": "Group by start and target",
+  "相同起点和各末端产物": "Group by start and all end products",
   "每组只保留日利润最高的路线": "Highest daily profit in each group",
   "中间品": "Intermediate",
   "加工流向": "From → To",
