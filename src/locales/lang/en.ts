@@ -762,7 +762,7 @@ export default {
   "保护材料": "Protection item",
   "主修工时至少（%）": "Min. primary time (%)",
   "主修工时": "Primary time",
-  "自制本体后强化，选可购买的最低价保护材料。起保等于目标时不保护。": "Make the gear and enhance it with the cheapest available protection item. Set protection to the target level to disable it.",
+  "自制本体后强化。优先用最低价保护材料，限购时也比较替代品。起保等于目标时不保护。": "Craft the gear, then enhance it. If the cheapest protection item has a purchase limit, alternatives are also compared. Set protection to the target level to disable it.",
   "沿用当前装配，只搜所选职业，主修必须参与。": "Uses your current loadout and only the selected skills. The primary skill is required.",
   "全部路线": "All routes",
   "相同步骤和连线": "Group by steps and links",

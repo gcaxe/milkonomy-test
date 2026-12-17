@@ -923,3 +923,53 @@ it("三造加强化必须自制本体，保护材料与自动金币按蓝图计�
     priceStore.deletePrice({ hrid: target, level: 10 })
   }
 }, 60000)
+
+it("三造加强化在便宜保护材料限购时保留替代品，两榜按可做工时排序并带入配方码", async () => {
+  const { priceStore, balanceAndMutate } = await boot()
+  const { searchChains, evaluateMatch } = await import("@/pages/multistep/utils/recommend")
+  const { encodePlanCode, decodePlanCode } = await import("@/pages/multistep/utils/planCode")
+  const { planSupplies, purchaseKey } = await import("@/pages/multistep/utils/supplies")
+  const { nextTick } = await import("vue")
+  const target = "/items/earrings_of_rare_find"
+  const mirror = "/items/mirror_of_protection"
+  const options = { ...searchDefaults, maxII: 2, maxPurpleNodes: 2, maxPaths: 500, primary: "crafting" as const, target, excludeEquipment: false, enhance: { enhanceLevel: 10, protectLevel: 7 } }
+  priceStore.setPrice({ hrid: target, level: 10, bid: { manual: true, manualPrice: 1e10 } })
+  priceStore.setPrice({ hrid: target, ask: { manual: true, manualPrice: 8e6 } })
+  priceStore.setPrice({ hrid: mirror, ask: { manual: true, manualPrice: 10e6 } })
+  try {
+    await nextTick()
+    const normal = await searchChains(options)
+    const limited = await searchChains({ ...options, materialLimits: { [target]: 1 } })
+    const unavailable = await searchChains({ ...options, materialLimits: { [target]: 0 } })
+    const both = await searchChains({ ...options, materialLimits: { [target]: 0, [mirror]: 0 } })
+    const excluded = await searchChains({ ...options, materialLimits: { [target]: 0 }, excludeItems: [mirror] })
+    const disabled = await searchChains({ ...options, materialLimits: { [target]: 0, [mirror]: 0 }, enhance: { enhanceLevel: 10, protectLevel: 10 } })
+    for (const mode of ["pre", "post"] as const) {
+      const twoSteps = (result: typeof normal) => result[mode].filter(m => m.route.length === 2)
+      expect(twoSteps(normal).map(m => m.route[0].step.enhance?.protectionHrid)).toEqual([target])
+      expect(twoSteps(unavailable).map(m => m.route[0].step.enhance?.protectionHrid)).toEqual([mirror])
+      expect(twoSteps(both)).toHaveLength(0)
+      expect(twoSteps(excluded)).toHaveLength(0)
+      expect(twoSteps(disabled)).toHaveLength(1)
+      expect(twoSteps(limited).map(m => m.route[0].step.enhance?.protectionHrid)).toEqual([mirror, target])
+      const [replacement, cheap] = twoSteps(limited)
+      expect(cheap.profitPD).toBeGreaterThan(replacement.profitPD)
+      expect(cheap.limitedProfitPD).toBeLessThan(replacement.limitedProfitPD)
+      expect(replacement.hours).toBe(24)
+      expect(cheap.hours).toBeLessThan(24)
+      for (const row of twoSteps(limited)) {
+        const { plan } = evaluateMatch(row, mode)
+        const decoded = await decodePlanCode(await encodePlanCode(plan))
+        expect(decoded.nodes.find(n => n.funcClass === "C")?.protectionHrid).toBe(row.route[0].step.enhance?.protectionHrid)
+        const result = balanceAndMutate(decoded.nodes, decoded.wires, decoded.rows)
+        const supply = planSupplies(result.purchases, 86400e9 / result.totalTime, { quantities: { [purchaseKey(target)]: 1 } })
+        expect(supply.fraction * 24).toBeCloseTo(row.hours, 8)
+        expect(supply.fraction * result.dailyProfit!).toBeCloseTo(row.limitedProfitPD, 2)
+      }
+    }
+  } finally {
+    priceStore.deletePrice({ hrid: target, level: 10 })
+    priceStore.deletePrice({ hrid: target })
+    priceStore.deletePrice({ hrid: mirror })
+  }
+}, 60000)

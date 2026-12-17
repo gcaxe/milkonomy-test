@@ -6,6 +6,7 @@ import { COIN_HRID } from "@/pinia/stores/game"
 import { balanceAndMutate, multistepPrice } from "./balance"
 import { buildMultistepCalculator, findProducingActionOf, getAlchemyActionOptionsOf, getFuncOutputPins, getProtectionOptionsOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB } from "./recipes"
 import { searchRoutes } from "./routeSearch"
+import { purchaseLimits } from "./supplies"
 
 type Action = Pick<Step, "actionHrid" | "funcClass" | "mainItemHrid" | "catalystRank">
 
@@ -47,30 +48,46 @@ function prepareStep(action: Action, pins: { hrid: string }[]): Step | null {
   return { ...action, inputs, outputs, time, hiddenCost }
 }
 
-/** 强化沿用蓝图期望次数。仅用作末步，保护材料按当前可买到的最低价选择。 */
-function enhanceStep(hrid: string, levels: NonNullable<SearchOptions["enhance"]>, excluded: Set<string>): Step | null {
+/** 强化仅用作末步。限购的保护材料可能缩短工时，继续比较到第一种不限量的材料。 */
+function enhanceSteps(hrid: string, levels: NonNullable<SearchOptions["enhance"]>, excluded: Set<string>, limited: Set<string>): Step[] {
   const { enhanceLevel, protectLevel } = levels
   const price = multistepPrice(hrid, enhanceLevel, "bid")
-  if (price <= 0 || excluded.has(hrid)) return null
+  if (price <= 0 || excluded.has(hrid)) return []
   const protections = getProtectionOptionsOf(hrid)
     .map(o => ({ hrid: o.hrid, price: multistepPrice(o.hrid, 0, "ask") }))
     .filter(o => o.price >= 0 && !excluded.has(o.hrid))
     .sort((a, b) => a.price - b.price)
-  if (protectLevel < enhanceLevel && !protections.length) return null
-  const enhance = { enhanceLevel, protectLevel, protectionHrid: protections[0]?.hrid ?? hrid }
-  const recipe = resolveEnhanceRecipe({ id: "enhance", kind: "func", funcClass: "C", hrid: "", mainItemHrid: hrid, x: 0, y: 0, ...enhance })
-  if (recipe.inputs.some(i => !i.auto && excluded.has(i.hrid))) return null
-  return {
+  const protecting = protectLevel < enhanceLevel
+  if (protecting && !protections.length) return []
+  const protectionHrid = protections[0]?.hrid ?? hrid
+  // 同一装备和起保等级只需解一次强化期望。保护材料的种类不改变保护次数和工时。
+  const recipe = resolveEnhanceRecipe({ id: "enhance", kind: "func", funcClass: "C", hrid: "", mainItemHrid: hrid, x: 0, y: 0, ...levels, protectionHrid })
+  if (recipe.inputs.some(i => !i.auto && excluded.has(i.hrid))) return []
+  const inputs = [...recipe.inputs, ...recipe.tea].map(i => ({ ...i, price: multistepPrice(i.hrid, i.level, "ask") }))
+  const first: Step = {
     funcClass: "C",
     mainItemHrid: hrid,
     actionHrid: "/actions/enhancing/enhance",
     catalystRank: 0,
-    inputs: [...recipe.inputs, ...recipe.tea].map(i => ({ ...i, price: multistepPrice(i.hrid, i.level, "ask") })),
+    inputs,
     outputs: [{ hrid, count: 1, price, tax: price * (1 - SELL_TAX_FACTOR), main: true }],
-    enhance,
+    enhance: { ...levels, protectionHrid },
     hiddenCost: 0,
     time: recipe.timeCost
   }
+  const variants = [first]
+  if (!protecting || !limited.has(protectionHrid)) return variants
+  // 保护材料可能和自制本体同名，按右侧引脚替换，保留本体、强化材料、金币与茶。
+  const slot = recipe.inputs.findIndex(i => i.position === "right")
+  for (const item of protections.slice(1)) {
+    variants.push({
+      ...first,
+      inputs: inputs.map((input, index) => index === slot ? { ...input, ...item } : input),
+      enhance: { ...levels, protectionHrid: item.hrid }
+    })
+    if (!limited.has(item.hrid)) break
+  }
+  return variants
 }
 
 /** 每次搜索只解析一次各加工动作，不跨行情、装配、手动价或买卖档位复用价格。 */
@@ -78,6 +95,7 @@ export async function collectSingleSteps(options: SearchOptions, signal?: AbortS
   const { itemDetailMap } = getGameDataApi()
   const excluded = new Set(options.excludeItems)
   const steps: Step[] = []
+  const limited = new Set(purchaseLimits(options).map(([item]) => item))
   function allowed(skill: string) {
     return !options.primary || options.primary === skill || options.secondary === skill
   }
@@ -104,8 +122,7 @@ export async function collectSingleSteps(options: SearchOptions, signal?: AbortS
       add({ funcClass: "A", mainItemHrid: hrid, actionHrid, catalystRank: 0 }, resolveRecipeA(actionHrid).inputs)
       const item = itemDetailMap[hrid]
       if (options.enhance && (!options.target || options.target === hrid) && item.isTradable && item.equipmentDetail && item.enhancementCosts?.length) {
-        const end = enhanceStep(hrid, options.enhance, excluded)
-        if (end) steps.push(end)
+        steps.push(...enhanceSteps(hrid, options.enhance, excluded, limited))
       }
     }
     if (options.enhance || !allowed("alchemy") || excluded.has(hrid)) continue

@@ -146,6 +146,9 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
             <ItemIcon :hrid="row.finalItem" :width="24" :height="24" />
             {{ itemName(row.finalItem) }}<strong v-if="row.route[0].step.enhance">+{{ row.route[0].step.enhance.enhanceLevel }}</strong>
           </div>
+          <div v-if="row.route[0].step.enhance && row.route[0].step.enhance.protectLevel < row.route[0].step.enhance.enhanceLevel" class="branch-products">
+            {{ t('保护材料') }} · {{ itemName(row.route[0].step.enhance.protectionHrid) }}
+          </div>
           <template v-if="branched(row)">
             <div v-for="(products, index) in branchProducts(row)" :key="index" class="branch-products">
               <el-tooltip v-if="products.length" :content="products.map(itemName).join(' · ')" :disabled="products.length === 1">

@@ -230,7 +230,7 @@ async function start() {
           </el-select>
           <label>{{ t('强化到') }} <el-input-number v-model="f.enhanceLevel" :disabled="computing" :min="2" :max="20" :precision="0" controls-position="right" @change="v => f.protectLevel = Math.min(v ?? 20, f.protectLevel)" /></label>
           <label>{{ t('起保等级') }} <el-input-number v-model="f.protectLevel" :disabled="computing" :min="2" :max="f.enhanceLevel" :precision="0" controls-position="right" /></label>
-          <span class="hint">{{ t('自制本体后强化，选可购买的最低价保护材料。起保等于目标时不保护。') }}</span>
+          <span class="hint">{{ t('自制本体后强化。优先用最低价保护材料，限购时也比较替代品。起保等于目标时不保护。') }}</span>
         </template>
         <template v-else-if="f.specialty !== 'all'">
           <label>{{ t('主修') }}
