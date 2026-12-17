@@ -6,7 +6,7 @@ import { computed, ref, watch } from "vue"
 import { getItemDetailOf } from "@/common/apis/game"
 import { itemSearchText } from "@/common/utils/pinyin"
 import { getTrans } from "@/locales"
-import { branchProducts, routeProductsKey, routeShapeKey } from "../utils/routeSearch"
+import { branchProducts, longestBranch, routeProductsKey, routeShapeKey } from "../utils/routeSearch"
 import RecommendDetails from "./RecommendDetails.vue"
 
 const props = defineProps<{ rows: Match[], mode: TaxMode, primary?: string, constrained: boolean, standbyProfit?: number }>()
@@ -15,6 +15,9 @@ const page = ref(1)
 const pageSize = 20
 const query = ref("")
 const grouping = ref("all")
+const minDepth = ref(2)
+const depths = computed(() => props.rows.map(row => longestBranch(row.route, row.extra)))
+const maxDepth = computed(() => Math.max(2, ...depths.value))
 const branchesOnly = ref(false)
 const sharedOnly = ref(false)
 const betterOnly = ref(false)
@@ -62,7 +65,8 @@ const filtered = computed(() => {
     return names.get(hrid)!.includes(q)
   }
   const seen = new Set<string>()
-  const rows = props.rows.filter((row) => {
+  const rows = props.rows.filter((row, index) => {
+    if (depths.value[index] < minDepth.value) return false
     if (beatsStandby.value && props.standbyProfit && row.combinedProfitPD <= props.standbyProfit) return false
     if (betterOnly.value && (row.advantagePD ?? 0) <= 0) return false
     if ((branchesOnly.value && !branched(row)) || (sharedOnly.value && !shared(row))) return false
@@ -101,6 +105,12 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
   <el-card class="mt-5">
     <div v-if="rows.length" class="tools">
       <el-input v-model="query" clearable :placeholder="t('筛选原料或成品，支持拼音')" style="width: 240px" />
+      <label v-if="maxDepth > 2" class="depth-filter">
+        {{ t('最长分支至少') }}
+        <el-select v-model="minDepth" size="small" :aria-label="t('最长分支至少')" style="width: 95px">
+          <el-option v-for="n in maxDepth - 1" :key="n" :value="n + 1" :label="t('{0} 步', [n + 1])" />
+        </el-select>
+      </label>
       <el-checkbox v-model="betterOnly">
         {{ t('只看优于单做末步') }}
       </el-checkbox>
@@ -158,9 +168,9 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
           </template>
         </template>
       </el-table-column>
-      <el-table-column :label="t('步数')" width="78" align="center">
+      <el-table-column :label="t('总步数 / 最长分支')" width="121" align="center">
         <template #default="{ row }">
-          {{ row.route.length }}
+          <div>{{ row.route.length }} / {{ longestBranch(row.route, row.extra) }}</div>
           <el-tag v-if="branched(row)" size="small">
             {{ t('多根') }}
           </el-tag>
@@ -219,6 +229,7 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
   font-size: 13px;
 }
 .tools,
+.depth-filter,
 .item-cell,
 .pager-wrapper {
   display: flex;

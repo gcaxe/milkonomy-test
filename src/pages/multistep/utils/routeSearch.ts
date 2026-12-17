@@ -105,6 +105,8 @@ const DAY = 86400 * 1e9
 // 只保留两榜各自日利润最高的路线，避免大范围搜索时把全部蓝图留在内存。
 export const RESULT_LIMIT = 5000
 const ATTEMPTS_PER_TURN = 16
+// 按游标轮次分配，不是硬性路线配额。深搜一次还能产生多个副产物分支，频率过高会挤掉短配方。
+const LONG_SEARCH_INTERVAL = 32
 
 function indexStep(step: Step, threshold: number): IndexedStep {
   let cost = step.hiddenCost
@@ -233,7 +235,7 @@ function* routes(root: IndexedStep, suppliers: ReturnType<typeof indexSuppliers>
 }
 
 /** 蓝线已确定所有加工的次数。试连跨分支的彩虹线时也要检查整个图的环和最长路径。 */
-function fitsDepth(parts: Part[], extra: ExtraLink[], limit: number) {
+export function longestBranch(parts: RouteNode[], extra: ExtraLink[]) {
   const depths: number[] = []
   function depth(i: number): number {
     // 正在计算的节点再次被访问，意味着有回路。
@@ -247,7 +249,9 @@ function fitsDepth(parts: Part[], extra: ExtraLink[], limit: number) {
     depths[i] = length
     return length
   }
-  return parts.every((_, i) => depth(i) <= limit)
+  let longest = 0
+  for (let i = 0; i < parts.length; i++) longest = Math.max(longest, depth(i))
+  return longest
 }
 
 /** 按链内实际转移量冲回原先的市场交易。缺货的输入仅在供给充足时才会接线。 */
@@ -321,7 +325,7 @@ function shareMaterials(base: Candidate, limit: number, reserved?: { producer: n
           if (distance === 1) break
         } else if (chosen < 0) {
           extra.push({ producer, output, consumer, input, rainbow: true })
-          if (fitsDepth(parts, extra, limit)) chosen = i
+          if (longestBranch(parts, extra) <= limit) chosen = i
           extra.pop()
         }
       }
@@ -733,9 +737,9 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
   const post = leaderboard("post", options, limits)
   const progress = () => ({ searched, pre: pre.count, post: post.count })
   let lastYield = performance.now()
-  // 两步和三步轮流探测，避免两步组合耗尽预算。再扩展长链和副产物分支。
+  // 在同一组里轮换末端动作。连续尝试失败也交还控制权，避免单个难搜的起点阻塞整轮搜索。
   const activeRoots = roots.filter(({ root }) => !options.start || (minLow[options.maxPurpleNodes - 1].get(root.step.inputs[0].hrid) ?? Infinity) <= options.maxII - root.low)
-  for (const sizes of [[2, 3], [Infinity]]) {
+  function* roundRobin(sizes: number[]) {
     let active = activeRoots.flatMap(({ root, finalPin }) => sizes.map(size => ({
       it: routes(root, byOutput, options, size, minLow),
       finalPin
@@ -743,29 +747,42 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
     while (active.length) {
       const next: typeof active = []
       for (const cursor of active) {
-        if (performance.now() - lastYield >= 16) {
-          onProgress?.(progress())
-          await new Promise(resolve => setTimeout(resolve, 0))
-          signal?.throwIfAborted()
-          lastYield = performance.now()
-        }
         const route = cursor.it.next()
         if (route.done) continue
-        if (!route.value) {
-          next.push(cursor)
-          continue
-        }
-        if (!record(route.value, cursor.finalPin)) return finish(true)
-        if (branches) {
-          const shared = shareMaterials(route.value, options.maxPurpleNodes)
-          if (shared && !record(shared, cursor.finalPin)) return finish(true)
-          for (const branch of bestBranches(route.value, shared, branches, options)) {
-            if (!record(branch, cursor.finalPin)) return finish(true)
-          }
-        }
         next.push(cursor)
+        yield route.value && { candidate: route.value, finalPin: cursor.finalPin }
       }
       active = next
+    }
+  }
+  // 短配方优先，也留出轮次探测四步及以上的组合。任一组耗尽后，另一组可用完剩余预算。
+  const short = roundRobin([2, 3])
+  const long = roundRobin([Infinity])
+  let shortDone = false
+  let longDone = false
+  for (let turn = 1; !shortDone || !longDone; turn++) {
+    if (performance.now() - lastYield >= 16) {
+      onProgress?.(progress())
+      await new Promise(resolve => setTimeout(resolve, 0))
+      signal?.throwIfAborted()
+      lastYield = performance.now()
+    }
+    const useLong = shortDone || (!longDone && turn % LONG_SEARCH_INTERVAL === 0)
+    const route = (useLong ? long : short).next()
+    if (route.done) {
+      if (useLong) longDone = true
+      else shortDone = true
+      continue
+    }
+    if (!route.value) continue
+    const { candidate, finalPin } = route.value
+    if (!record(candidate, finalPin)) return finish(true)
+    if (branches) {
+      const shared = shareMaterials(candidate, options.maxPurpleNodes)
+      if (shared && !record(shared, finalPin)) return finish(true)
+      for (const branch of bestBranches(candidate, shared, branches, options)) {
+        if (!record(branch, finalPin)) return finish(true)
+      }
     }
   }
   return finish(false)

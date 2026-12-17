@@ -709,7 +709,14 @@ it("4% 税：紫催太阳石→制造贤者之石碎片→紫催转化，按 10 
   const { balanceAndMutate } = await boot()
   const { searchChains, evaluateMatch } = await import("@/pages/multistep/utils/recommend")
   const { dailyOutputs } = await import("@/pages/multistep/utils/outputs")
-  const { post } = await searchChains({ ...searchDefaults, threshold: 70e6, maxII: 2, maxPaths: 100000, sharedOutputs: true })
+  const { longestBranch } = await import("@/pages/multistep/utils/routeSearch")
+  const results = await searchChains({ ...searchDefaults, threshold: 70e6, maxII: 2, maxPaths: 100000, sharedOutputs: true })
+  for (const mode of ["pre", "post"] as const) {
+    const long = results[mode].find(m => longestBranch(m.route, m.extra) >= 4)!
+    expect(long).toBeTruthy()
+    expect(evaluateMatch(long, mode).result.dailyProfit).toBeCloseTo(long.profitPD, 2)
+  }
+  const { post } = results
   const row = post.find(({ route }) => route.length === 3
     && route[0].step.mainItemHrid === "/items/crushed_philosophers_stone"
     && route[0].step.actionHrid.endsWith("/transmute") && route[0].step.catalystRank === 1

@@ -1,6 +1,6 @@
 import type { SearchOptions, Step } from "@/pages/multistep/utils/routeSearch"
 import { expect, it } from "vitest"
-import { branchProducts, compareProcessing, internalTransfers, routeProductsKey, routeShapeKey, searchRoutes } from "@/pages/multistep/utils/routeSearch"
+import { branchProducts, compareProcessing, internalTransfers, longestBranch, routeProductsKey, routeShapeKey, searchRoutes } from "@/pages/multistep/utils/routeSearch"
 
 const options: SearchOptions = {
   threshold: 0,
@@ -196,6 +196,7 @@ it("同一上游既驱动两个末端，又能通过彩虹线补足两端原料�
   const row = post.find(m => m.route[1].output === 0 && m.extra.length === 3 && m.extra.some(e => !e.rainbow && e.output === 1))!
   expect(row).toBeTruthy()
   expect(row.route.filter(n => n.consumer < 0)).toHaveLength(2)
+  expect(longestBranch(row.route, row.extra)).toBe(2)
   const edges = internalTransfers(row)
   expect(edges.map(e => e.hrid).sort()).toEqual(["p", "q", "x", "y"])
   expect(edges.reduce((sum, edge) => sum + edge.savedTax, 0)).toBeCloseTo(row.savedTaxPD)
@@ -219,6 +220,8 @@ it("并行分支可分享副产物，双向互供不能形成环，跨分支也�
       expect(merged).toHaveLength(1)
       expect(merged[0].extra).toHaveLength(1)
       expect(merged[0].extra[0].rainbow).toBe(true)
+      expect(longestBranch(merged[0].route, [])).toBe(2)
+      expect(longestBranch(merged[0].route, merged[0].extra)).toBe(3)
       expect(merged[0].costPD).toBeCloseTo(30 * 8)
     }
   }
@@ -610,4 +613,30 @@ it("蓝线完全供给小数用量时不因浮点尾差误判需要外购", asyn
   })
   expect(result.post[0].route[2]?.step).toBe(branch)
   expect(result.post[0].hours).toBe(24)
+})
+
+it("短组合超出预算时仍可命中含亏损中间步的四步配方，并保持截断、限深和税额正确", async () => {
+  const short = Array.from({ length: 250 }, (_, i) => step("mid", [`other${i}`], 15))
+  const long = [step("mid", ["mix"], 60), step("mix", ["dust"], 1), step("dust", ["raw"], 30)]
+  const steps = [step("end", ["mid"], 100), ...short, ...long]
+  const opts = { ...options, target: "end", maxPurpleNodes: 4, maxII: 1, maxPaths: 100 }
+  const result = await searchRoutes(steps, opts)
+  expect(result.truncated).toBe(true)
+  expect(result.stats.searched).toBe(100)
+  for (const mode of ["pre", "post"] as const) {
+    const rows = result[mode]
+    expect(rows.some(m => m.route.length === 2)).toBe(true)
+    expect(rows.some(m => m.route.length === 3)).toBe(true)
+    const deep = rows.filter(m => m.startItem === "raw")
+    expect(deep).toHaveLength(1)
+    expect(longestBranch(deep[0].route, deep[0].extra)).toBe(4)
+    expect(deep[0].profitPD).toBeCloseTo((mode === "pre" ? 90 : 86) * 6)
+  }
+  const full = await searchRoutes(steps, { ...opts, maxPaths: 253 })
+  expect(full.truncated).toBe(false)
+  expect(full.stats).toEqual({ searched: 253, pre: 253, post: 253 })
+  for (const limit of [{ maxPurpleNodes: 3 }, { maxII: 0 }]) {
+    const restricted = await searchRoutes(steps, { ...opts, ...limit })
+    expect(restricted.post.some(m => m.startItem === "raw")).toBe(false)
+  }
 })
