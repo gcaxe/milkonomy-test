@@ -378,3 +378,49 @@ it("原本供主干的副产物改为驱动另一末端时，不得再抵消主�
   expect(match.costPD).toBeCloseTo(20 * 8)
   expect(match.profitPD).toBeCloseTo((200 * 0.96 - 20) * 8)
 })
+
+it("相同副产物分开占用输出引脚，缺少一个时不得沿用上一条主干的供给", async () => {
+  const complete = step("x", ["raw"], 10)
+  const partial = step("x", ["raw"], 10)
+  for (const source of [complete, partial]) {
+    source.outputs.push(
+      { hrid: "y", count: 1, price: 12, tax: 0.48, main: true },
+      { hrid: "q", count: 1, price: 5, tax: 0.2, main: true }
+    )
+  }
+  complete.outputs.push({ ...complete.outputs[2] })
+  const goal = step("goal", ["x"], 100)
+  const branch = step("branch", ["y", "q", "q"], 80)
+  branch.inputs.forEach(input => input.price = -1)
+  const opts = { ...options, target: "goal", start: "raw", maxPurpleNodes: 2, sharedOutputs: true }
+  const result = await searchRoutes([complete, partial, goal, branch], opts)
+  for (const mode of ["pre", "post"] as const) {
+    const multi = result[mode].filter(row => row.extra.length)
+    expect(multi).toHaveLength(1)
+    expect(multi[0].route[1].step).toBe(complete)
+    expect(multi[0].extra.map(e => e.output)).toEqual([1, 2, 3])
+    expect(multi[0].profitPD).toBeCloseTo((180 * (mode === "pre" ? 1 : 0.96) - 10) * 8)
+  }
+})
+
+it("交错搜索复用动作时主修、供料和自动消耗的货量限制互不干扰", async () => {
+  const source = step("x", ["raw"], 10)
+  source.outputs.push({ hrid: "y", count: 1, price: 10, tax: 0.4, main: true })
+  const alchemy = step("alchemy", ["y"], 100)
+  alchemy.actionHrid = "/actions/alchemy/coinify"
+  alchemy.inputs.push({ hrid: "raw", count: 0.5, price: 10, auto: true })
+  const crafting = step("crafting", ["y"], 150)
+  crafting.actionHrid = "/actions/crafting/finish"
+  const steps = [source, step("goal", ["x"], 100), alchemy, crafting]
+  const opts = { ...options, target: "goal", start: "raw", sharedOutputs: true, startLimit: 6, minPrimaryShare: 0.3 }
+  const [a, b, c] = await Promise.all([
+    searchRoutes(steps, { ...opts, primary: "alchemy" }),
+    searchRoutes(steps, { ...opts, primary: "crafting" }),
+    searchRoutes(steps, { ...opts, primary: "alchemy", minPrimaryShare: 0.4 })
+  ])
+  expect(a.post[0].route[2].step).toBe(alchemy)
+  expect(a.post[0]).toMatchObject({ startPD: 12, hours: 12, costPD: 120 })
+  expect(b.post[0].route[2].step).toBe(crafting)
+  expect(b.post[0]).toMatchObject({ startPD: 8, hours: 18, costPD: 80 })
+  expect(c.post).toHaveLength(0)
+})

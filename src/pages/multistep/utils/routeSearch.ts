@@ -115,15 +115,26 @@ function indexStep(step: Step, threshold: number): IndexedStep {
 interface Part extends RouteNode {
   depth: number
 }
-interface StepIndex<T> {
-  all: Map<string, T[]>
-  high: Map<string, T[]>
+
+interface Slot {
+  producer: number
+  output: number
 }
 
-interface Consumer {
-  entry: IndexedStep
+interface Material {
+  slots: Slot[]
+  all: Consumer[]
+  high: Consumer[]
+}
+
+interface Consumer extends Totals {
+  step: Step
+  order: number
   input: number
-  otherInputs: number[]
+  count: number
+  primary: boolean
+  limitedCounts: number[]
+  otherInputs: { index: number, item: Step["inputs"][number], slots: Slot[] }[]
 }
 
 interface Supplier {
@@ -144,8 +155,8 @@ interface Candidate {
 }
 
 /** 耗尽低利润步数预算后直接查高利润动作索引，保持原有的候选顺序。 */
-function splitIndex<T extends { entry: IndexedStep }>(all: Map<string, T[]>) {
-  const high = new Map<string, T[]>()
+function indexSuppliers(all: Map<string, Supplier[]>) {
+  const high = new Map<string, Supplier[]>()
   for (const [hrid, list] of all) {
     const keep = list.filter(item => !item.entry.low)
     if (keep.length) high.set(hrid, keep)
@@ -153,7 +164,7 @@ function splitIndex<T extends { entry: IndexedStep }>(all: Map<string, T[]>) {
   return { all, high }
 }
 
-function* routes(root: IndexedStep, suppliers: StepIndex<Supplier>, options: SearchOptions, size: number, minLow: Map<string, number>[]) {
+function* routes(root: IndexedStep, suppliers: ReturnType<typeof indexSuppliers>, options: SearchOptions, size: number, minLow: Map<string, number>[]) {
   let attempts = 0
   const parts: Part[] = [{ step: root.step, actions: 1, depth: 1, consumer: -1, input: -1, output: -1 }]
   function* grow(totals: Totals, remaining: number, from: number, pin: number, driver: number, savedTax: number): Generator<Candidate | null> {
@@ -324,13 +335,65 @@ function validShare(share: number, options: SearchOptions) {
   return !options.primary || (share > 0 && share + 1e-10 >= (options.minPrimaryShare ?? 0))
 }
 
+/**
+ * 索引仅在本轮搜索内使用。为每个可驱动的输入预扣外购价，保留其他原料的缺货标记。
+ * 同名原料引用同一个供给列表，枚举每条主干时只需填充和清空该主干涉及的列表。
+ */
+function indexBranches(indexed: IndexedStep[], options: SearchOptions) {
+  const used = new Uint8Array(indexed.length)
+  const materials = new Map<string, Material>()
+  function materialOf(hrid: string) {
+    let material = materials.get(hrid)
+    if (!material) {
+      material = { slots: [], all: [], high: [] }
+      materials.set(hrid, material)
+    }
+    return material
+  }
+  const order = new Map<Step, number>()
+  for (const [id, entry] of indexed.entries()) {
+    const { step, low, time, revenue, tax } = entry
+    order.set(step, id)
+    if (step.enhance) continue
+    const primary = !!options.primary && step.actionHrid.startsWith(`/actions/${options.primary}/`)
+    step.inputs.forEach(({ hrid, count, price, auto }, input) => {
+      if (auto || !(count > 0)) return
+      const material = materialOf(hrid)
+      const otherInputs: Consumer["otherInputs"] = []
+      const limitedCounts: number[] = []
+      step.inputs.forEach((item, index) => {
+        if (index === input) return
+        if (options.startLimit != null && item.hrid === options.start) limitedCounts.push(item.count)
+        if (!item.auto && item.count > 0) otherInputs.push({ index, item, slots: materialOf(item.hrid).slots })
+      })
+      const target: Consumer = {
+        step,
+        order: id,
+        time,
+        revenue,
+        tax,
+        input,
+        count,
+        otherInputs,
+        limitedCounts,
+        primary,
+        cost: entry.cost - Math.max(0, price) * count,
+        missing: entry.missing - Number(price < 0)
+      }
+      material.all.push(target)
+      if (!low) material.high.push(target)
+    })
+  }
+  return { materials, order, used, indexed }
+}
+
 /** 独立比较普通分支与共用分支，避免以外购成本淘汰共用后才可行的配方。 */
 function branchRanking(options: SearchOptions) {
   let bestPre: Candidate | undefined
   let bestPost: Candidate | undefined
   let preFloor = -Infinity
   let postFloor = -Infinity
-  function consider(totals: Totals, demand: number, build: () => Candidate) {
+  function consider(totals: Totals, demand: number, parent: Candidate, entry: Consumer, actions: number, slot: Slot, savedTax: number, links?: ExtraLink[]) {
     if (totals.missing) return
     const runs = DAY / totals.time
     const fraction = Math.min(coverage(options.capital, totals.cost * runs), coverage(options.startLimit, demand * runs))
@@ -342,7 +405,15 @@ function branchRanking(options: SearchOptions) {
     const usePre = pre > preFloor && pre >= options.minDaily && before > minProfit
     const usePost = post > postFloor && post >= options.minDaily && after > minProfit
     if (!usePre && !usePost) return
-    const branch = build()
+    // 只有可能入榜时才复制图，避免为落选分支反复分配节点和边。
+    const { parts } = parent
+    const branch: Candidate = {
+      parts: [...parts, { step: entry.step, depth: 1, actions, consumer: -1, input: -1, output: -1 }],
+      totals,
+      extra: [{ producer: slot.producer, output: slot.output, consumer: parts.length, input: entry.input, rainbow: false }, ...parent.extra],
+      savedTax
+    }
+    if (links) branch.extra.push(...links)
     if (usePre) {
       preFloor = pre
       bestPre = branch
@@ -359,22 +430,40 @@ function branchRanking(options: SearchOptions) {
   return { consider, winners }
 }
 
+function addBranchStep(t: Totals, entry: Consumer, actions: number, product: Step["outputs"][number], qty: number): Totals {
+  return {
+    time: t.time + entry.time * actions,
+    revenue: t.revenue - product.price * qty + entry.revenue * actions,
+    tax: t.tax - product.tax * qty + entry.tax * actions,
+    cost: t.cost + entry.cost * actions,
+    missing: t.missing + entry.missing
+  }
+}
+
 /** 第二个末端按两榜各自选优，使用同样的资金、货量、主修占比与利润率限制。 */
-function bestBranches(base: Candidate, shared: Candidate | undefined, consumers: StepIndex<Consumer>, order: Map<Step, number>, options: SearchOptions, indexed: IndexedStep[]): Candidate[] {
+function bestBranches(base: Candidate, shared: Candidate | undefined, branches: ReturnType<typeof indexBranches>, options: SearchOptions): Candidate[] {
   const { parts, totals } = base
-  const available = new Map<string, { producer: number, output: number }[]>()
+  const { materials, order, used, indexed } = branches
+  const available: (Slot & { material: Material })[] = []
   for (let producer = 1; producer < parts.length; producer++) {
     const source = parts[producer]
-    source.step.outputs.forEach((item, output) => {
-      if (output === source.output || !item.main || item.count <= 0 || item.hrid === "/items/coin") return
-      const list = available.get(item.hrid) ?? []
-      list.push({ producer, output })
-      available.set(item.hrid, list)
-    })
+    const outputs = source.step.outputs
+    for (let output = 0; output < outputs.length; output++) {
+      const item = outputs[output]
+      if (output === source.output || !item.main || item.count <= 0 || item.hrid === "/items/coin") continue
+      const material = materials.get(item.hrid)
+      if (!material) continue
+      material.slots.push({ producer, output })
+      available.push({ producer, output, material })
+    }
   }
-  if (!available.size) return []
-  const low = parts.reduce((sum, n) => sum + indexed[order.get(n.step)!].low, 0)
-  const allowed = low < options.maxII ? consumers.all : consumers.high
+  if (!available.length) return []
+  let low = 0
+  for (const part of parts) {
+    const index = order.get(part.step)!
+    used[index] = 1
+    low += indexed[index].low
+  }
   const plain = branchRanking(options)
   const combined = branchRanking(options)
   const time = primaryTime(parts, options.primary)
@@ -382,80 +471,69 @@ function bestBranches(base: Candidate, shared: Candidate | undefined, consumers:
   const demand = limitedItem ? startDemand(parts, base.extra, limitedItem) : 0
   // 两个末端都能作为主干时，按固定顺序只保留一种构造。指定起点/成品时保留匹配方向。
   const deduplicate = !options.start && !options.target && parts.filter(n => n.consumer === 0).length === 1
-  for (let producer = 1; producer < parts.length; producer++) {
+  for (const driver of available) {
+    const { producer, output, material } = driver
     const source = parts[producer]
-    for (let output = 0; output < source.step.outputs.length; output++) {
-      const product = source.step.outputs[output]
-      if (!product.main || product.count <= 0 || output === source.output || product.hrid === "/items/coin") continue
-      const qty = product.count * source.actions
-      const targets = allowed.get(product.hrid)
-      if (!targets) continue
-      // 同一副产物能驱动数百个动作。只有它已被占用时，才为这一组重算一次主干共用。
-      const reused = shared?.extra.some(e => e.producer === producer && e.output === output)
-        ? shareMaterials(base, options.maxPurpleNodes, { producer, output })
-        : shared
-      const reusedDemand = limitedItem && reused ? startDemand(parts, reused.extra, limitedItem) : 0
-      const minOrder = deduplicate && source.consumer === 0 ? order.get(parts[0].step)! : 0
-      const parent = reused ?? base
-      for (const { entry, input, otherInputs } of targets) {
-        const step = entry.step
-        if (parts.some(n => n.step === step)) continue
-        if (minOrder && order.get(step)! < minOrder) continue
-        const ingredient = step.inputs[input]
-        const actions = qty / ingredient.count
-        const addStep = (t: Totals) => ({
-          time: t.time + entry.time * actions,
-          revenue: t.revenue - product.price * qty + entry.revenue * actions,
-          tax: t.tax - product.tax * qty + entry.tax * actions,
-          cost: t.cost + (entry.cost - Math.max(0, ingredient.price) * ingredient.count) * actions,
-          missing: t.missing + entry.missing - Number(ingredient.price < 0)
-        })
-        const next = addStep(totals)
-        if (options.primary) {
-          const extraTime = step.actionHrid.startsWith(`/actions/${options.primary}/`) ? entry.time * actions : 0
-          if (!validShare((time + extraTime) / next.time, options)) continue
-        }
-        const addedDemand = limitedItem
-          ? step.inputs.reduce((sum, i, index) => sum + (index !== input && i.hrid === limitedItem ? i.count * actions : 0), 0)
-          : 0
-        const build = (parent: Candidate, amounts: Totals): Candidate => ({
-          parts: [...parts, { step, depth: 1, actions, consumer: -1, input: -1, output: -1 }],
-          totals: amounts,
-          extra: [{ producer, output, consumer: parts.length, input, rainbow: false }, ...parent.extra],
-          savedTax: parent.savedTax + product.tax * qty
-        })
-        plain.consider(next, demand + addedDemand, () => build(base, next))
-        // 新末端没有下游，接入它不会成环，也不会超过供给者原有的最长路径。
-        // 原主干优先使用副产物，只需按引脚顺序查找剩余供给，不必为每个候选重建整张图。
-        if (parent.totals.missing || (!reused && !otherInputs.length)) continue
-        let amounts = reused ? addStep(reused.totals) : next
-        let net = (reused ? reusedDemand : demand) + addedDemand
-        let linked: Candidate | undefined
-        for (const j of otherInputs) {
-          const other = step.inputs[j]
-          const slots = available.get(other.hrid)
-          if (!slots) continue
-          const need = other.count * actions
-          for (const slot of slots) {
-            if (slot.producer === producer && slot.output === output) continue
-            if ((linked ?? parent).extra.some(e => e.producer === slot.producer && e.output === slot.output)) continue
-            const from = parts[slot.producer]
-            const item = from.step.outputs[slot.output]
-            const quantity = Math.min(from.actions * item.count, need)
-            if (other.price < 0 && quantity < need) continue
-            amounts = applyTransfer(amounts, item, other, quantity)
-            if (limitedItem === other.hrid) net -= quantity
-            linked ??= build(parent, amounts)
-            linked.totals = amounts
-            linked.extra.push({ ...slot, consumer: parts.length, input: j, rainbow: true })
-            linked.savedTax += item.tax * quantity
-            break
-          }
-        }
-        if (linked || reused) combined.consider(amounts, net, () => linked ?? build(parent, amounts))
+    const product = source.step.outputs[output]
+    const qty = product.count * source.actions
+    const targets = low < options.maxII ? material.all : material.high
+    if (!targets.length) continue
+    // 同一副产物能驱动数百个动作。只有它已被占用时，才为这一组重算一次主干共用。
+    const reused = shared?.extra.some(e => e.producer === producer && e.output === output)
+      ? shareMaterials(base, options.maxPurpleNodes, { producer, output })
+      : shared
+    const reusedDemand = limitedItem && reused ? startDemand(parts, reused.extra, limitedItem) : 0
+    const minOrder = deduplicate && source.consumer === 0 ? order.get(parts[0].step)! : 0
+    const parent = reused ?? base
+    for (const entry of targets) {
+      if (entry.order < minOrder || used[entry.order]) continue
+      const otherInputs = entry.otherInputs
+      const actions = qty / entry.count
+      const next = addBranchStep(totals, entry, actions, product, qty)
+      if (options.primary) {
+        const extraTime = entry.primary ? entry.time * actions : 0
+        if (!validShare((time + extraTime) / next.time, options)) continue
       }
+      let addedDemand = 0
+      if (limitedItem) {
+        for (const count of entry.limitedCounts) addedDemand += count * actions
+      }
+      const taxSaved = product.tax * qty
+      plain.consider(next, demand + addedDemand, base, entry, actions, driver, base.savedTax + taxSaved)
+      // 新末端没有下游，接入它不会成环，也不会超过供给者原有的最长路径。
+      // 原主干优先使用副产物，只需按引脚顺序查找剩余供给，不必为每个候选重建整张图。
+      if (parent.totals.missing || (!reused && !otherInputs.length)) continue
+      let amounts = reused ? addBranchStep(reused.totals, entry, actions, product, qty) : next
+      let net = (reused ? reusedDemand : demand) + addedDemand
+      let saved = parent.savedTax + taxSaved
+      let links: ExtraLink[] | undefined
+      for (const { index: j, item: other, slots } of otherInputs) {
+        if (!slots.length) continue
+        const need = other.count * actions
+        for (const slot of slots) {
+          if (slot.producer === producer && slot.output === output) continue
+          if (parent.extra.some(e => e.producer === slot.producer && e.output === slot.output)
+            || links?.some(e => e.producer === slot.producer && e.output === slot.output)) {
+            continue
+          }
+          const from = parts[slot.producer]
+          const item = from.step.outputs[slot.output]
+          const quantity = Math.min(from.actions * item.count, need)
+          if (other.price < 0 && quantity < need) continue
+          amounts = applyTransfer(amounts, item, other, quantity)
+          if (limitedItem === other.hrid) net -= quantity
+          links ??= []
+          links.push({ ...slot, consumer: parts.length, input: j, rainbow: true })
+          saved += item.tax * quantity
+          break
+        }
+      }
+      if (links || reused) combined.consider(amounts, net, parent, entry, actions, driver, saved, links)
     }
   }
+  // 索引属于本次搜索，清空主干临时状态后才交还控制权。
+  for (const part of parts) used[order.get(part.step)!] = 0
+  for (const { material } of available) material.slots.length = 0
   return [...plain.winners(), ...combined.winners()]
 }
 
@@ -468,8 +546,10 @@ export interface SearchProgress {
 /** 只统计外购，彩虹连线按净缺口计。同一种原料可能出现在多步或多个输入上。 */
 function startDemand(parts: Part[], extra: ExtraLink[], hrid: string) {
   let amount = 0
-  for (const [consumer, n] of parts.entries()) {
-    for (const [input, ingredient] of n.step.inputs.entries()) {
+  for (let consumer = 0; consumer < parts.length; consumer++) {
+    const n = parts[consumer]
+    for (let input = 0; input < n.step.inputs.length; input++) {
+      const ingredient = n.step.inputs[input]
       if (ingredient.hrid !== hrid || parts.some(p => p.consumer === consumer && p.input === input)) continue
       const edge = extra.find(e => e.consumer === consumer && e.input === input)
       const source = edge && parts[edge.producer]
@@ -544,19 +624,9 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
     .sort((a, b) => b.daily - a.daily)
   const suppliers = new Map<string, Supplier[]>()
   const roots: { root: IndexedStep, finalPin: number }[] = []
-  const consumers = new Map<string, Consumer[]>()
-  const order = new Map<Step, number>()
+  const branches = options.sharedOutputs && !options.enhance ? indexBranches(indexed, options) : undefined
   for (const entry of indexed) {
     const { outputs } = entry.step
-    order.set(entry.step, order.size)
-    if (options.sharedOutputs && !options.enhance && !entry.step.enhance) {
-      entry.step.inputs.forEach(({ hrid, count, auto }, input) => {
-        if (auto || !(count > 0)) return
-        if (!consumers.has(hrid)) consumers.set(hrid, [])
-        const otherInputs = entry.step.inputs.flatMap((item, i) => i !== input && !item.auto && item.count > 0 ? [i] : [])
-        consumers.get(hrid)!.push({ entry, input, otherInputs })
-      })
-    }
     // 未指定成品时，用末步主要产物中销售额最高的一项作为展示和单位利润的基准。
     let finalPin = -1
     outputs.forEach((p, i) => {
@@ -602,8 +672,7 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
     }
   }
 
-  const byOutput = splitIndex(suppliers)
-  const byInput = splitIndex(consumers)
+  const byOutput = indexSuppliers(suppliers)
   let searched = 0
   const pre = leaderboard("pre", options)
   const post = leaderboard("post", options)
@@ -632,10 +701,10 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
           continue
         }
         if (!record(route.value, cursor.finalPin)) return finish(true)
-        if (options.sharedOutputs && !options.enhance) {
+        if (branches) {
           const shared = shareMaterials(route.value, options.maxPurpleNodes)
           if (shared && !record(shared, cursor.finalPin)) return finish(true)
-          for (const branch of bestBranches(route.value, shared, byInput, order, options, indexed)) {
+          for (const branch of bestBranches(route.value, shared, branches, options)) {
             if (!record(branch, cursor.finalPin)) return finish(true)
           }
         }
