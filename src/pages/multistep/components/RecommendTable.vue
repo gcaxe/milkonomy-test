@@ -183,10 +183,10 @@ const pagedRows = computed(() => sorted.value.slice((page.value - 1) * pageSize,
       <el-table-column :label="t('总步数 / 最长分支')" width="121" align="center">
         <template #default="{ row }">
           <div>{{ row.route.length }} / {{ longestBranch(row.route, row.extra) }}</div>
-          <el-tag v-if="branched(row)" size="small">
+          <el-tag v-if="branched(row)" size="small" disable-transitions>
             {{ t('多根') }}
           </el-tag>
-          <el-tag v-if="shared(row)" type="success" size="small">
+          <el-tag v-if="shared(row)" type="success" size="small" disable-transitions>
             {{ t('共用') }}
           </el-tag>
         </template>
