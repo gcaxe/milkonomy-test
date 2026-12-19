@@ -1077,3 +1077,56 @@ it("鸡蛋转化供给纸杯蛋糕的小麦和牛奶，等量共用时不因小�
     priceStore.deletePrice({ hrid: target })
   }
 }, 60000)
+
+it("转化催化剂限购为零时，两榜可改接足量副产物，短码导回蓝图仍无需外购", async () => {
+  const { priceStore } = await boot()
+  const { collectSingleSteps, evaluateMatch } = await import("@/pages/multistep/utils/recommend")
+  const { searchRoutes } = await import("@/pages/multistep/utils/routeSearch")
+  const { nextTick } = await import("vue")
+  const target = "/items/mirror_of_protection"
+  const catalyst = "/items/catalyst_of_transmutation"
+  priceStore.setPrice({ hrid: target, bid: { manual: true, manualPrice: 1e10 } })
+  try {
+    await nextTick()
+    const opts = {
+      ...searchDefaults,
+      primary: "alchemy" as const,
+      start: "/items/eye_of_the_watcher",
+      target,
+      // 允许四层，使供料不足的第一种接法也满足限深，检验搜索能否继续找第二种。
+      maxPurpleNodes: 4,
+      maxII: 4,
+      sharedOutputs: true,
+      materialLimits: { [catalyst]: 0 },
+      maxPaths: 500
+    }
+    const ranks = new Map([
+      ["/items/crushed_philosophers_stone", 2],
+      [opts.start, 1],
+      ["/items/catalyst_of_decomposition", 0],
+      ["/items/catalyst_of_coinification", 0]
+    ])
+    const steps = (await collectSingleSteps(opts)).filter(s => s.actionHrid.endsWith("/transmute") && ranks.get(s.mainItemHrid) === s.catalystRank)
+    expect(steps).toHaveLength(4)
+    const result = await searchRoutes(steps, opts)
+    for (const mode of ["pre", "post"] as const) {
+      const row = result[mode].find(r => r.route.length === 4
+        && r.route[1].step.mainItemHrid === opts.start
+        && r.route[2].step.mainItemHrid === "/items/catalyst_of_decomposition" && r.route[2].consumer === 0
+        && r.route[3].step.mainItemHrid === "/items/catalyst_of_coinification"
+        && r.route[3].consumer === 2 && r.extra.some(e => e.producer === 3 && e.consumer === 1 && e.rainbow))!
+      expect(row).toBeTruthy()
+      const need = row.route[1].step.inputs.find(p => p.hrid === catalyst)!.count * row.route[1].actions
+      const supply = (n: number) => row.route[n].step.outputs.find(p => p.hrid === catalyst)!.count * row.route[n].actions
+      expect(supply(2)).toBeLessThan(need)
+      expect(supply(3)).toBeGreaterThan(need)
+      expect(row.hours).toBe(24)
+      await checkRouteCode(row, mode)
+      const { result: balanced } = evaluateMatch(row, mode)
+      expect([...balanced.purchases.values()].some(p => p.hrid === catalyst)).toBe(false)
+      expect(balanced.totalCost * 86400e9 / balanced.totalTime).toBeCloseTo(row.costPD, 2)
+    }
+  } finally {
+    priceStore.deletePrice({ hrid: target })
+  }
+}, 60000)
