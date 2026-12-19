@@ -44,6 +44,41 @@ it("两榜只统计多步路线，内部转移不计税，副产物和金币按�
   expect((await searchRoutes([source, end], { ...options, profitRateMin: 300 })).pre).toHaveLength(0)
 })
 
+it("两榜分别解释落选原因，每次尝试只记首个未通过的条件", async () => {
+  const end = step("end", ["mid"], 100)
+  const sources = [10, 25, 97, 101, -1].map((price) => {
+    const source = step("mid", ["raw"], 30)
+    source.inputs[0].price = price
+    return source
+  })
+  const result = await searchRoutes([end, ...sources], { ...options, minDaily: 900 })
+  expect(result.stats).toEqual({ searched: 5, pre: 2, post: 1 })
+  expect(result.rejected.pre).toMatchObject({ missing: 1, rate: 1, daily: 1 })
+  expect(result.rejected.post).toMatchObject({ missing: 1, rate: 2, daily: 1 })
+  for (const mode of ["pre", "post"] as const) {
+    const rejected = Object.values(result.rejected[mode]).reduce((sum, n) => sum + n, 0)
+    expect(rejected + result.stats[mode]).toBe(result.stats.searched)
+  }
+})
+
+it("区分满负荷也不达标、限量后不达标、完全无法开工和缺少主修", async () => {
+  const steps = [step("mid", ["raw"], 30), step("end", ["mid"], 100)]
+  const opts = { ...options, minDaily: 500, start: "raw", standbyPD: 120 }
+  const limited = await searchRoutes(steps, { ...opts, startLimit: 1 })
+  const blocked = await searchRoutes(steps, { ...opts, materialLimits: { raw: 0 } })
+  const low = await searchRoutes(steps, { ...opts, capital: 10, minDaily: 1200 })
+  const noPrimary = await searchRoutes(steps, { ...opts, primary: "alchemy" })
+  const rescued = await searchRoutes(steps, { ...opts, capital: 10, standbyPD: 600 })
+  for (const mode of ["pre", "post"] as const) {
+    expect(limited.rejected[mode].limited).toBe(1)
+    expect(blocked.rejected[mode].unavailable).toBe(1)
+    expect(low.rejected[mode].daily).toBe(1)
+    expect(noPrimary.rejected[mode].primary).toBe(1)
+    expect(rescued.stats[mode]).toBe(1)
+    expect(Object.values(rescued.rejected[mode]).every(n => n === 0)).toBe(true)
+  }
+})
+
 it("税前与税后独立排序，保留售价低但税后利润更高的路线", async () => {
   const high = step("high", ["a"], 200)
   const a = step("a", ["raw"], 100)
@@ -762,6 +797,12 @@ it("先按分支目标选出第二个末端，保留原先会被更高利润挤�
   expect(noMatch.stats.searched).toBe(0)
   const noDrop = await searchRoutes([source, root, top], { ...opts, branchTarget: "wanted" })
   expect(noDrop.stats.searched).toBe(0)
+  const blocked = await searchRoutes(steps, { ...opts, branchTarget: "wanted", minDaily: 1e10 })
+  expect(blocked.stats.searched).toBe(1)
+  for (const mode of ["pre", "post"] as const) {
+    expect(noDrop.rejected[mode].branch).toBe(0)
+    expect(blocked.rejected[mode].branch).toBe(1)
+  }
 })
 
 it("分支目标固定了多根图方向，未指定主目标时也不会按末步利润顺序误去重", async () => {

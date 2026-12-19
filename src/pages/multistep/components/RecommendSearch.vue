@@ -161,6 +161,25 @@ const key = computed(() => JSON.stringify([
 ]))
 const run = computed(() => store.run?.key === key.value ? store.run : undefined)
 const stats = computed(() => computing.value ? progress.value : run.value?.result.stats)
+const otherMode = computed(() => props.mode === "post" ? "pre" : "post")
+const rejections = computed(() => {
+  if (!run.value || computing.value) return []
+  const counts = run.value.result.rejected[props.mode]
+  const labels: Record<keyof typeof counts, string> = {
+    branch: t("主干未能接出符合条件的目标分支"),
+    missing: t("仍需外购的原料缺少报价"),
+    rate: t("整链利润率未超过下限"),
+    daily: t("日利润未达标"),
+    primary: t("主修未参与或工时占比不足"),
+    invalid: t("无法计算有效收益"),
+    unavailable: t("资金或货量不足，无法开工"),
+    limited: t("满负荷达标，受资金或货量限制后日利润不足")
+  }
+  return (Object.keys(counts) as (keyof typeof counts)[])
+    .filter(key => counts[key] > 0)
+    .sort((a, b) => counts[b] - counts[a])
+    .map(key => ({ label: labels[key], count: counts[key] }))
+})
 let controller: AbortController | undefined
 function cancel() {
   controller?.abort()
@@ -353,13 +372,29 @@ async function start() {
         <span v-if="run.result.truncated">{{ t('已到搜索上限，可能还有未搜索的路线。') }}</span>
         <span v-if="run.result.stats[mode] > RESULT_LIMIT">{{ t('全部路线和各分组分别按日利润取前 {0} 名。', [RESULT_LIMIT.toLocaleString()]) }}</span>
         <span v-if="run.result.stats[mode] > run.result.candidates[mode].length">{{ t('候选较多，表格筛选仅覆盖保留的 {0} 条路线。', [run.result.candidates[mode].length.toLocaleString()]) }}</span>
+        <div v-if="!run.result.stats[mode]" class="toolbar mt-2" role="status">
+          <strong v-if="!run.result.stats.searched">{{ t('没有找到可连接的多步组合，请检查职业、起点、目标、排除项和步数限制。') }}</strong>
+          <strong v-else>{{ t('本轮没有路线进入当前榜单。') }}</strong>
+          <el-button v-if="run.result.stats[otherMode]" type="primary" plain size="small" @click="router.push(`/recommend-${otherMode}`)">
+            {{ otherMode === 'pre' ? t('查看税前结果') : t('查看税后结果') }}
+          </el-button>
+        </div>
+        <details v-if="rejections.length" class="diagnostics" :open="!run.result.stats[mode]">
+          <summary>{{ t('未入榜原因') }} · {{ (run.result.stats.searched - run.result.stats[mode]).toLocaleString() }}</summary>
+          <ul>
+            <li v-for="reason in rejections" :key="reason.label">
+              {{ reason.label }} · <strong>{{ reason.count.toLocaleString() }}</strong>
+            </li>
+          </ul>
+          {{ t('每次搜索尝试只记首个未通过的条件，不含剪枝跳过的组合。') }}
+        </details>
       </div>
       <details class="help">
         <summary>{{ t('使用说明') }}</summary>
         {{ t('多步配方搜索说明') }}
       </details>
     </el-card>
-    <RecommendTable v-if="run && !computing" :rows="run.result.candidates[mode]" :branch-target="options.branchTarget" :mode="mode" :primary="primary" :constrained="constrained" :standby-profit="options.standbyPD" />
+    <RecommendTable v-if="run && !computing && run.result.stats[mode]" :rows="run.result.candidates[mode]" :branch-target="options.branchTarget" :mode="mode" :primary="primary" :constrained="constrained" :standby-profit="options.standbyPD" />
     <ExcludeItemsPanel v-model="f.excludeItems" :disabled="computing" />
   </div>
 </template>
@@ -417,12 +452,19 @@ async function start() {
   color: var(--el-text-color-regular);
   line-height: 1.7;
 }
-.help {
+.help,
+.diagnostics {
   margin-top: 12px;
-  white-space: pre-line;
   summary {
     cursor: pointer;
     color: var(--el-color-primary);
   }
+}
+.help {
+  white-space: pre-line;
+}
+.diagnostics ul {
+  margin: 4px 0;
+  padding-inline-start: 20px;
 }
 </style>
