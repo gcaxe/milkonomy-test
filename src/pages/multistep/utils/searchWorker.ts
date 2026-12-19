@@ -1,16 +1,18 @@
 import type { SearchOptions, SearchProgress, Step } from "./routeSearch"
+import type { SearchPacket } from "./searchTransfer"
 import { searchRoutes } from "./routeSearch"
+import { unpackSearchResult } from "./searchTransfer"
 
 export interface SearchRequest {
   steps: Step[]
   options: SearchOptions
 }
 type Outcome =
-  | { type: "done", result: Awaited<ReturnType<typeof searchRoutes>> }
+  | { type: "done", result: SearchPacket }
   | { type: "error", message: string }
 export type SearchReply = Outcome | { type: "progress", progress: SearchProgress }
 
-/** 只传本次加工的期望值。浏览器负责结构化克隆，保留同一结果内重复引用的动作。 */
+/** 请求只传本轮必要的动作和参数。收到结果即释放线程，再复用请求中的动作还原路线。 */
 async function dispatch(request: SearchRequest, onProgress: ((p: SearchProgress) => void) | undefined, signal: AbortSignal) {
   const worker = new Worker(new URL("./routeSearch.worker.ts", import.meta.url), { type: "module" })
   let abort: (() => void) | undefined
@@ -45,5 +47,5 @@ export async function searchInWorker(request: SearchRequest, onProgress: ((p: Se
   }
   signal.throwIfAborted()
   if (outcome.type === "error") throw new Error(outcome.message)
-  return outcome.result
+  return unpackSearchResult(outcome.result, request.steps, signal)
 }
