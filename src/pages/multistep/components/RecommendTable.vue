@@ -24,6 +24,14 @@ const branchesOnly = ref(false)
 const sharedOnly = ref(false)
 const betterOnly = ref(false)
 const beatsStandby = ref(false)
+function resetFilters() {
+  query.value = ""
+  minDepth.value = 2
+  branchesOnly.value = false
+  sharedOnly.value = false
+  betterOnly.value = false
+  beatsStandby.value = false
+}
 function branched(row: Match) {
   return row.extra.some(e => !e.rainbow)
 }
@@ -101,7 +109,7 @@ const pagedRows = computed(() => sorted.value.slice((page.value - 1) * pageSize,
 
 <template>
   <el-card class="mt-5">
-    <div v-if="rows.length" class="tools">
+    <div class="tools">
       <el-input v-model="query" clearable :placeholder="t('筛选原料或成品，支持拼音')" style="width: 240px" />
       <label v-if="maxDepth > 2" class="depth-filter">
         {{ t('最长分支至少') }}
@@ -128,10 +136,16 @@ const pagedRows = computed(() => sorted.value.slice((page.value - 1) * pageSize,
       </el-radio-group>
       <span v-if="grouping !== 'all'" class="group-note">{{ t('显示 {0} 组，每组取日利润最高的路线', [selected.length.toLocaleString()]) }}</span>
     </div>
+    <div v-if="!sorted.length" class="empty-filter" role="status">
+      {{ t('本榜有 {0} 条候选，当前筛选没有匹配结果。', [rows.length.toLocaleString()]) }}
+      <el-button type="primary" link @click="resetFilters">
+        {{ t('清除表格筛选') }}
+      </el-button>
+    </div>
     <el-table
+      v-show="sorted.length"
       :data="pagedRows"
       :default-sort="{ prop: initialSort, order: 'descending' }"
-      :empty-text="rows.length ? t('没有匹配的结果') : t('未找到路线，可增加低利润步数或降低利润要求')"
       size="small"
       @sort-change="value => sort = value"
     >
@@ -225,6 +239,11 @@ const pagedRows = computed(() => sorted.value.slice((page.value - 1) * pageSize,
 .group-note {
   color: var(--el-text-color-regular);
   font-size: 13px;
+}
+.empty-filter {
+  font-size: 14px;
+  color: var(--el-text-color-regular);
+  line-height: 1.8;
 }
 .tools,
 .depth-filter,

@@ -666,18 +666,27 @@ function directEstimate(step: Step, mode: TaxMode, options: SearchOptions, limit
 function leaderboard(mode: TaxMode, options: SearchOptions, limits: Limits) {
   const ranking = createRouteRanking()
   const directByStep = new Map<Step, DirectEstimate | null>()
+  // 与 searched 使用相同的计数单位。每次尝试只记本榜首个未通过的条件，不计剪枝跳过的图。
+  const rejected = { branch: 0, missing: 0, rate: 0, daily: 0, primary: 0, invalid: 0, unavailable: 0, limited: 0 }
+  function reject(reason: keyof typeof rejected) {
+    rejected[reason]++
+  }
   let count = 0
-  function add({ parts, totals, extra, savedTax }: Candidate, finalPin: number) {
+  function add(candidate: Candidate | undefined, finalPin: number) {
+    if (!candidate) return reject("branch")
+    const { parts, totals, extra, savedTax } = candidate
+    if (totals.missing) return reject("missing")
     const profit = totals.revenue - totals.cost - (mode === "post" ? totals.tax : 0)
     const profitRate = totals.cost > 0 ? profit / totals.cost : 0
     const profitPD = profit * DAY / totals.time
     // 填写备用项目后，只有算出可做工时才能用最低日利润筛选。利润率始终只看整链。
-    if (!(profitRate > options.profitRateMin / 100) || (!options.standbyPD && profitPD < options.minDaily)) return
+    if (!(profitRate > options.profitRateMin / 100)) return reject("rate")
+    if (!options.standbyPD && profitPD < options.minDaily) return reject("daily")
     const primaryShare = primaryTime(parts, options.primary) / totals.time
-    if (!validShare(primaryShare, options)) return
+    if (!validShare(primaryShare, options)) return reject("primary")
     const final = parts[0].step.outputs[finalPin]
     const profitPerUnit = profit / final.count
-    if (![profitPD, profitRate, profitPerUnit].every(Number.isFinite)) return
+    if (![profitPD, profitRate, profitPerUnit].every(Number.isFinite)) return reject("invalid")
     let start = 0
     for (let i = 1; i < parts.length; i++) {
       if (parts[i].consumer === start && parts[i].input === 0) start = i
@@ -692,7 +701,11 @@ function leaderboard(mode: TaxMode, options: SearchOptions, limits: Limits) {
     }
     const limitedProfitPD = fraction * profitPD
     const combinedProfitPD = withStandby(limitedProfitPD, fraction, options.standbyPD)
-    if (!(fraction > 0 && combinedProfitPD >= options.minDaily)) return
+    if (!(fraction > 0)) return reject("unavailable")
+    if (!(combinedProfitPD >= options.minDaily)) {
+      if (profitPD >= options.minDaily) return reject("limited")
+      return reject("daily")
+    }
     count++
     const root = parts[0].step
     let direct = directByStep.get(root)
@@ -723,7 +736,7 @@ function leaderboard(mode: TaxMode, options: SearchOptions, limits: Limits) {
       costPD
     })
   }
-  return { add, ranking, get count() {
+  return { add, ranking, rejected, get count() {
     return count
   } }
 }
@@ -853,10 +866,8 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
   function record(candidate: Candidate | undefined, finalPin: number) {
     if (searched >= options.maxPaths) return false
     searched++
-    if (candidate && !candidate.totals.missing) {
-      pre.add(candidate, finalPin)
-      post.add(candidate, finalPin)
-    }
+    pre.add(candidate, finalPin)
+    post.add(candidate, finalPin)
     return true
   }
 
@@ -866,6 +877,7 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
     const candidates = { pre: pre.ranking.finish(), post: post.ranking.finish() }
     return {
       stats: progress(),
+      rejected: { pre: pre.rejected, post: post.rejected },
       truncated,
       candidates,
       pre: candidates.pre.slice(0, RESULT_LIMIT),
