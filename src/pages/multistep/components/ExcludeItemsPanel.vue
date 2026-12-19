@@ -2,8 +2,8 @@
 import ItemIcon from "@@/components/ItemIcon/index.vue"
 import { Delete, Plus, Sort } from "@element-plus/icons-vue"
 import { computed, ref } from "vue"
-import { itemSearchText } from "@/common/utils/pinyin"
 import { getTradableItemOptions } from "../utils/items"
+import PlanItemSelect from "./PlanItemSelect.vue"
 
 /**
  * 排除物品面板（税前多步配方推荐）：
@@ -15,17 +15,6 @@ const emit = defineEmits<{ (e: "update:modelValue", v: string[]): void }>()
 
 const { t } = useI18n()
 const itemOptions = computed(() => getTradableItemOptions())
-
-/** 拼音/中文过滤（el-select 提供 filter-method 后不再自行过滤，选项按此处结果给） */
-const query = ref("")
-const filteredOptions = computed(() => {
-  const q = query.value.trim().toLowerCase()
-  if (!q) return itemOptions.value
-  return itemOptions.value.filter(o => itemSearchText(o.hrid, o.label).includes(q))
-})
-function onFilter(q: string) {
-  query.value = q
-}
 
 function addRow() {
   emit("update:modelValue", [...props.modelValue, ""])
@@ -94,22 +83,14 @@ function onDragEnd() {
         <Sort />
       </el-icon>
       <ItemIcon v-if="hrid" :hrid="hrid" :width="24" :height="24" />
-      <el-select
+      <PlanItemSelect
         :disabled="disabled"
         :model-value="hrid || undefined"
         :placeholder="t('请选择物品')"
-        filterable
-        :filter-method="onFilter"
+        :options="itemOptions"
         style="width: 280px"
-        @update:model-value="(val: string | number | boolean | Record<string, unknown> | undefined) => setRow(index, val as string)"
-      >
-        <el-option v-for="opt in filteredOptions" :key="opt.hrid" :label="opt.label" :value="opt.hrid">
-          <div class="option-item">
-            <ItemIcon :hrid="opt.hrid" :width="24" :height="24" />
-            <span>{{ opt.label }}</span>
-          </div>
-        </el-option>
-      </el-select>
+        @update:model-value="val => setRow(index, val)"
+      />
       <el-button :disabled="disabled" :icon="Delete" plain @click="removeRow(index)" />
     </div>
     <el-button :disabled="disabled" :icon="Plus" plain class="add" @click="addRow">
@@ -144,11 +125,6 @@ function onDragEnd() {
 .exclude-row.drag-over {
   outline: 1px dashed var(--el-color-primary);
   border-radius: 4px;
-}
-.option-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 .add {
   margin-top: 8px;

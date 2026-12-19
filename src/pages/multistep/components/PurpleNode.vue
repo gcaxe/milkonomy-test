@@ -7,6 +7,7 @@ import { getItemDetailOf } from "@/common/apis/game"
 import { getTrans } from "@/locales"
 import { getProcessItemOptions } from "../utils/items"
 import { type AlchemyActionKey, getAlchemyActionOptionsOf } from "../utils/recipes"
+import PlanItemSelect from "./PlanItemSelect.vue"
 
 const props = defineProps<{
   node: GraphNode
@@ -145,21 +146,14 @@ const kindLabel = computed(() => isA.value ? t("三造二厨") : isB.value ? t("
       </el-select>
 
       <!-- 第二个下拉（新增）：选择物品确定配方。A=产物（唯一配方立即解析）；B=原料（配合动作/催化剂） -->
-      <el-select
+      <PlanItemSelect
         v-model="itemValue"
         :disabled="!node.funcClass || isResolved"
         size="small"
-        filterable
+        :options="itemOptions"
         :placeholder="isA ? t('请选择产物（三造二厨）') : isB ? t('请选择原料（炼金）') : t('请先选择三造二厨或炼金')"
         style="width: 100%; margin-top: 6px"
-      >
-        <el-option v-for="opt in itemOptions" :key="opt.hrid" :label="opt.label" :value="opt.hrid">
-          <div class="option-item">
-            <ItemIcon :hrid="opt.hrid" :width="20" :height="20" />
-            <span>{{ opt.label }}</span>
-          </div>
-        </el-option>
-      </el-select>
+      />
 
       <!-- 第三个下拉：炼金动作（点金/分解/转化）；解析后仍可切换 -->
       <el-select
@@ -253,11 +247,6 @@ const kindLabel = computed(() => isA.value ? t("三造二厨") : isB.value ? t("
     align-items: center;
     margin-top: 6px;
     font-size: 12px;
-  }
-  .option-item {
-    display: flex;
-    align-items: center;
-    gap: 6px;
   }
   .pin-row {
     position: absolute;

@@ -10,6 +10,7 @@ import { COIN_HRID } from "@/pinia/stores/game"
 import { getTradableItemOptions } from "../utils/items"
 import { decodePlanCode, encodePlanCode } from "../utils/planCode"
 import CustomPriceDialog from "./CustomPriceDialog.vue"
+import PlanItemSelect from "./PlanItemSelect.vue"
 
 const props = defineProps<{ graph: ReturnType<typeof useMultistepGraph> }>()
 const { t } = useI18n()
@@ -208,20 +209,13 @@ function removePlan(name: string) {
       <span class="row-index">{{ index + 1 }}</span>
       <!-- 选择前不渲染图标；选择后显示物品图标 -->
       <ItemIcon v-if="row.hrid" :hrid="row.hrid" :width="28" :height="28" />
-      <el-select
+      <PlanItemSelect
         :model-value="row.hrid ?? undefined"
         :placeholder="t('请选择物品')"
-        filterable
+        :options="itemOptions"
         style="width: 320px"
-        @update:model-value="(val: string | number | boolean | Record<string, unknown> | undefined) => graph.setRowItem(row.uid, val as string)"
-      >
-        <el-option v-for="opt in itemOptions" :key="opt.hrid" :label="opt.label" :value="opt.hrid">
-          <div class="option-item">
-            <ItemIcon :hrid="opt.hrid" :width="24" :height="24" />
-            <span>{{ opt.label }}</span>
-          </div>
-        </el-option>
-      </el-select>
+        @update:model-value="val => graph.setRowItem(row.uid, val)"
+      />
       <!-- 只有第一行的数量可编辑且保留 +/- 按钮，其余只读（可选中复制） -->
       <el-input-number
         :model-value="row.count"
@@ -407,11 +401,6 @@ function removePlan(name: string) {
   width: 16px;
   text-align: right;
   color: var(--el-text-color-secondary);
-}
-.option-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 .row-tools {
   display: flex;

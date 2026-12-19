@@ -743,6 +743,7 @@ export default {
   "已复制配方码": "Recipe code copied",
   "正在生成配方码": "Generating recipe codes",
   "生成配方码失败": "Could not generate recipe codes",
+  "分享短码后，其他玩家可在蓝图或体检中按自己的装配和行情重算。资金和限购需另填。": "Share a short code to let others recalculate with their own gear and prices in the blueprint or checkup. Set budget and purchase limits separately.",
   "排除物品": "Excluded ingredients",
   "添加排除物品": "Add excluded ingredient",
   "被排除的物品不会作为原料进入多步路线": "Excluded items cannot be used as ingredients.",
