@@ -28,6 +28,12 @@ export function purchaseLimits({ start, startLimit, materialLimits }: PurchaseLi
   return [...limits]
 }
 
+/** 只消除等量供需在正反向配平中的乘除尾差。按两端数量的量级比较，保留真实的微量掉落。 */
+export function quantityDifference(left: number, right: number) {
+  const difference = left - right
+  return Math.abs(difference) <= 8 * Number.EPSILON * Math.min(left, right) ? 0 : difference
+}
+
 /** 在一次备料、不滚动回款的假设下，返回能覆盖的整天比例。 */
 export function coverage(available: number | undefined | null, needed: number) {
   return available == null || !(needed > 0) ? 1 : Math.min(1, Math.max(0, available) / needed)

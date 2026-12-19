@@ -8,7 +8,7 @@ import { SELL_TAX_FACTOR } from "@/common/constants/market"
 import { getTrans } from "@/locales"
 import { COIN_HRID, PriceStatus, useGameStore } from "@/pinia/stores/game"
 import { type AlchemyActionKey, buildMultistepCalculator, getFuncOutputPins, getGatherActionsOf, getNpcPriceOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB } from "./recipes"
-import { purchaseKey } from "./supplies"
+import { purchaseKey, quantityDifference } from "./supplies"
 
 /** 蓝图和路线搜索共用同一份手动价，未设置时才取行情或计算器特例价。 */
 export function multistepPrice(hrid: string, level: number, type: "ask" | "bid", fallback?: number): number {
@@ -449,8 +449,9 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     const level = v.level ?? 0
     v.count = Math.round(blue * 1000) / 1000
     // 只对展示数量取整，稀有掉落乘以市场高价时，提前舍入会显著改变整链利润。
-    const surplus = Math.max(0, prod - cons)
-    const deficit = Math.max(0, cons - prod)
+    const net = quantityDifference(prod, cons)
+    const surplus = Math.max(0, net)
+    const deficit = Math.max(0, -net)
     outputQuantities.set(v.id, surplus)
     v.greenPart = Math.round(surplus * 1000) / 1000
     v.redPart = Math.round(deficit * 1000) / 1000

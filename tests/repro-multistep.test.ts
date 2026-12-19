@@ -1022,3 +1022,39 @@ it("太阳石主线转化星光碎片，另一路月亮石点金，分支限定�
     expect([...result.purchases.values()].some(p => p.hrid === "/items/moonstone")).toBe(false)
   }
 }, 60000)
+
+it("鸡蛋转化供给纸杯蛋糕的小麦和牛奶，等量共用时不因小数误差要求补货或产生余货", async () => {
+  const { balanceAndMutate, priceStore } = await boot()
+  const { collectSingleSteps, evaluateMatch } = await import("@/pages/multistep/utils/recommend")
+  const { searchRoutes } = await import("@/pages/multistep/utils/routeSearch")
+  const { nextTick } = await import("vue")
+  const target = "/items/cupcake"
+  const start = "/items/egg"
+  const milk = "/items/milk"
+  const wheat = "/items/wheat"
+  priceStore.setPrice({ hrid: target, bid: { manual: true, manualPrice: 100000 } })
+  try {
+    await nextTick()
+    const opts = { ...searchDefaults, target, start, maxII: 2, maxPurpleNodes: 2, sharedOutputs: true }
+    const steps = (await collectSingleSteps(opts)).filter(s => s.actionHrid === "/actions/cooking/cupcake"
+      || (s.mainItemHrid === start && s.actionHrid === "/actions/alchemy/transmute" && s.catalystRank === 1))
+    const { post } = await searchRoutes(steps, opts)
+    const row = post.find(r => r.extra.some(e => e.rainbow && r.route[e.producer].step.outputs[e.output].hrid === milk))!
+    expect(row).toBeTruthy()
+    const { plan } = evaluateMatch(row, "post")
+    const shared = plan.nodes.find(n => n.varKind === "rainbow" && n.hrid === milk)!
+    for (const count of [1, 7, 25]) {
+      plan.rows[0].count = count
+      const result = balanceAndMutate(plan.nodes, plan.wires, plan.rows)
+      expect(result.outputQuantities.get(shared.id)).toBe(0)
+      expect([...result.purchases.values()].some(p => p.hrid === milk || p.hrid === wheat)).toBe(false)
+      expect(result.dailyProfit).toBeCloseTo(row.profitPD, 2)
+    }
+    const limited = await searchRoutes(steps, { ...opts, materialLimits: { [milk]: 0, [wheat]: 0 } })
+    for (const mode of ["pre", "post"] as const) {
+      expect(limited[mode].some(r => r.hours === 24 && r.extra.some(e => e.rainbow && r.route[e.producer].step.outputs[e.output].hrid === milk))).toBe(true)
+    }
+  } finally {
+    priceStore.deletePrice({ hrid: target })
+  }
+}, 60000)

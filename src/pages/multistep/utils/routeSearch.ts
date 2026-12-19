@@ -1,6 +1,6 @@
 import type { PurchaseLimits } from "./supplies"
 import { createRouteRanking, RESULT_LIMIT } from "./routeRanking"
-import { coverage, purchaseLimits, withStandby } from "./supplies"
+import { coverage, purchaseLimits, quantityDifference, withStandby } from "./supplies"
 
 export { branchProducts, RESULT_LIMIT, routeProductsKey, routeShapeKey } from "./routeRanking"
 
@@ -371,7 +371,7 @@ function shareMaterials(base: Candidate, limit: number, reserved?: { producer: n
         if (producer === consumer) continue
         const dest = parts[consumer]
         const ingredient = dest.step.inputs[input]
-        if (ingredient.price < 0 && supply < dest.actions * ingredient.count) continue
+        if (ingredient.price < 0 && quantityDifference(supply, dest.actions * ingredient.count) < 0) continue
         let c = source.consumer
         let distance = 1
         while (c >= 0 && c !== consumer) {
@@ -603,7 +603,7 @@ function bestBranches(base: Candidate, shared: Candidate | undefined, branches: 
           const from = parts[slot.producer]
           const item = from.step.outputs[slot.output]
           const quantity = Math.min(from.actions * item.count, need)
-          if (other.price < 0 && quantity < need) continue
+          if (other.price < 0 && quantityDifference(quantity, need) < 0) continue
           amounts = applyTransfer(amounts, item, other, quantity)
           links ??= []
           links.push({ ...slot, consumer: parts.length, input: j, rainbow: true })
@@ -631,7 +631,7 @@ function externalAmount(needed: number, parts: Part[], edge?: ExtraLink) {
   // 蓝线由供给量反推次数，整项已自制。重乘次数会让浮点尾差触发零外购限制。
   if (!edge.rainbow) return 0
   const source = parts[edge.producer]
-  return Math.max(0, needed - source.actions * source.step.outputs[edge.output].count)
+  return Math.max(0, quantityDifference(needed, source.actions * source.step.outputs[edge.output].count))
 }
 
 /** 只统计外购，彩虹连线按净缺口计。同一种原料可能出现在多步或多个输入上。 */

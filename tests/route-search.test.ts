@@ -806,3 +806,47 @@ it("指定分支时在多级旁路保留亏损的供给步骤，先共用再检�
     expect((await searchRoutes(steps, { ...opts, ...changes })).pre).toHaveLength(0)
   }
 })
+
+it.each([10, -1])("共用原料等量时忽略乘除尾差，报价为 %s 也能在零外购下使用", async (price) => {
+  const source = step("x", ["raw"], 3)
+  source.outputs[0].count = 49
+  source.outputs.push({ ...source.outputs[0], hrid: "y" })
+  const goal = step("goal", ["x", "y"], 100)
+  goal.inputs[1].price = price
+  const opts = { ...options, sharedOutputs: true, start: "raw", target: "goal", materialLimits: { y: 0 } }
+  // (1 / 49) * 49 略小于 1，不能因为最后一位误差要求补货。
+  const result = await searchRoutes([source, goal], opts)
+  for (const mode of ["pre", "post"] as const) {
+    expect(result[mode]).toHaveLength(1)
+    expect(result[mode][0].hours).toBe(24)
+    expect(result[mode][0].extra[0]).toMatchObject({ input: 1, rainbow: true })
+  }
+  source.outputs[1].count *= 1 - 1e-10
+  expect((await searchRoutes([source, goal], opts)).pre).toHaveLength(0)
+})
+
+it("第二个末端同时消耗两种副产物时，共用也能精确抵扣，并保留真正的微量缺口", async () => {
+  const source = step("x", ["raw"], 5)
+  source.outputs.push(
+    { hrid: "y", count: 0.35, price: 10, tax: 0.4, main: true },
+    { hrid: "z", count: 0.35, price: 10, tax: 0.4, main: true }
+  )
+  const branch = step("side", ["y", "z"], 50)
+  branch.inputs[0].count = 0.3
+  branch.inputs[1].count = 0.3
+  branch.inputs[1].price = -1
+  const opts = { ...options, sharedOutputs: true, target: "goal", branchTarget: "side", materialLimits: { z: 0, y: 0 } }
+  const steps = [source, step("goal", ["x"], 70), branch]
+  // (0.35 / 0.3) * 0.3 略大于 0.35。两个引脚都必须恰好自给。
+  const result = await searchRoutes(steps, opts)
+  for (const mode of ["pre", "post"] as const) {
+    expect(result[mode][0].hours).toBe(24)
+    expect(result[mode][0].extra.map(link => link.rainbow)).toEqual([false, true])
+  }
+  source.outputs[2].count = 1e-18
+  branch.inputs[1].count = 2e-18
+  // 此时只能用 z 驱动半次加工。若把微量缺口当零，会错误地按 y 驱动 7/6 次。
+  const limited = await searchRoutes(steps, opts)
+  expect(limited.pre[0].extra[0].input).toBe(1)
+  expect(limited.pre[0].route[2].actions).toBe(0.5)
+})
