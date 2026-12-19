@@ -1,6 +1,6 @@
 import type { SearchOptions, Step } from "@/pages/multistep/utils/routeSearch"
 import { expect, it } from "vitest"
-import { createRouteRanking, selectRoutes } from "@/pages/multistep/utils/routeRanking"
+import { createRouteRanking, routeItemFilter, selectRoutes } from "@/pages/multistep/utils/routeRanking"
 import { branchProducts, compareProcessing, internalTransfers, longestBranch, routeProductsKey, routeShapeKey, searchRoutes } from "@/pages/multistep/utils/routeSearch"
 
 const options: SearchOptions = {
@@ -509,6 +509,35 @@ it("交错搜索复用动作时主修、供料和自动消耗的货量限制互�
   expect(b.post[0].route[2].step).toBe(crafting)
   expect(b.post[0]).toMatchObject({ startPD: 8, hours: 18, costPD: 80 })
   expect(c.post).toHaveLength(0)
+})
+
+it("表格筛选按动作复用匹配结果，保留茶、不同催化剂和正产量主产物，忽略平凡掉落", async () => {
+  const mid = step("mid", ["raw"], 30)
+  mid.inputs.push({ hrid: "tea", count: 0.1, price: 1, auto: true })
+  mid.outputs.push({ ...mid.outputs[0], hrid: "mundane", main: false }, { ...mid.outputs[0], hrid: "empty", count: 0 })
+  const end = step("end", ["mid", "green"], 100)
+  const other = { ...end, catalystRank: 1 as const, inputs: [end.inputs[0], { ...end.inputs[1], hrid: "red" }] }
+  const result = await searchRoutes([mid, end, other], options)
+  for (const rows of [result.pre, result.post]) {
+    expect(rows).toHaveLength(2)
+    const matching = (name: string) => selectRoutes(rows, "all", routeItemFilter(hrid => hrid === name))
+    expect(matching("tea")).toEqual(rows)
+    expect(matching("end")).toEqual(rows)
+    expect(matching("green")).toEqual([rows[0]])
+    expect(matching("red")).toEqual([rows[1]])
+    expect(matching("empty")).toEqual([])
+    expect(matching("mundane")).toEqual([])
+    let calls = 0
+    const filter = routeItemFilter(() => {
+      calls++
+      return false
+    })
+    rows.forEach(filter)
+    const count = calls
+    expect(count).toBeGreaterThan(0)
+    rows.forEach(filter)
+    expect(calls).toBe(count)
+  }
 })
 
 it("按各末端产物分组区分副产物去向，忽略调价、顺序、平凡掉落和催化剂档位", async () => {

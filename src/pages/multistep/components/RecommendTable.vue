@@ -7,7 +7,7 @@ import { computed, ref, watch } from "vue"
 import { getItemDetailOf } from "@/common/apis/game"
 import { itemSearchText } from "@/common/utils/pinyin"
 import { getTrans } from "@/locales"
-import { branchProducts, selectRoutes } from "../utils/routeRanking"
+import { branchProducts, routeItemFilter, selectRoutes } from "../utils/routeRanking"
 import { longestBranch } from "../utils/routeSearch"
 import RecommendDetails from "./RecommendDetails.vue"
 
@@ -66,24 +66,13 @@ function itemName(hrid: string) {
 
 const selected = computed(() => {
   const q = query.value.trim().toLowerCase()
-  const names = new Map<string, string>()
-  function matches(hrid: string) {
-    if (!names.has(hrid)) {
-      const label = itemName(hrid)
-      names.set(hrid, itemSearchText(hrid, label))
-    }
-    return names.get(hrid)!.includes(q)
-  }
+  const matches = q ? routeItemFilter(hrid => itemSearchText(hrid, itemName(hrid)).includes(q)) : undefined
   return selectRoutes(props.rows, grouping.value, (row, index) => {
     if (depths.value[index] < minDepth.value) return false
     if (beatsStandby.value && props.standbyProfit && row.combinedProfitPD <= props.standbyProfit) return false
     if (betterOnly.value && (row.advantagePD ?? 0) <= 0) return false
     if ((branchesOnly.value && !branched(row)) || (sharedOnly.value && !shared(row))) return false
-    if (q && !row.route.some(n => n.step.inputs.some(i => matches(i.hrid))
-      || n.step.outputs.some(o => o.main && o.count > 0 && matches(o.hrid)))) {
-      return false
-    }
-    return true
+    return !matches || matches(row)
   })
 })
 const sorted = computed(() => {
@@ -104,7 +93,12 @@ const sorted = computed(() => {
 watch(sorted, () => {
   page.value = 1
 })
-const pagedRows = computed(() => sorted.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const pagedRows = computed<Match[]>((previous) => {
+  const rows = sorted.value.slice((page.value - 1) * pageSize, page.value * pageSize)
+  // Element Plus 更换数据数组会收起详情。筛选后本页路线和顺序未变时保留展开的配方码。
+  if (previous?.length === rows.length && rows.every((row, i) => row === previous[i])) return previous
+  return rows
+})
 </script>
 
 <template>
