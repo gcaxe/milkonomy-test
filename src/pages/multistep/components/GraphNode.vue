@@ -8,6 +8,7 @@ import { getItemDetailOf } from "@/common/apis/game"
 import { getTrans } from "@/locales"
 import { COIN_HRID } from "@/pinia/stores/game"
 import { getNpcPriceOf } from "../utils/recipes"
+import PlanItemSelect from "./PlanItemSelect.vue"
 
 const props = defineProps<{
   node: GraphNode
@@ -84,22 +85,15 @@ function onPinPointerDown(pinId: string, ev: PointerEvent) {
     </div>
 
     <!-- 红节点：直接在这里选择物品（与 [上部] 行联动） -->
-    <el-select
+    <PlanItemSelect
       v-if="node.varKind === 'red'"
       :model-value="node.hrid || undefined"
       :placeholder="t('请选择物品')"
-      filterable
+      :options="itemOptions"
       size="small"
       style="width: 100%; margin-top: 6px"
-      @update:model-value="(val: string | number | boolean | Record<string, unknown> | undefined) => emit('setItem', node, val as string)"
-    >
-      <el-option v-for="opt in itemOptions" :key="opt.hrid" :label="opt.label" :value="opt.hrid">
-        <div class="option-item">
-          <ItemIcon :hrid="opt.hrid" :width="20" :height="20" />
-          <span>{{ opt.label }}</span>
-        </div>
-      </el-option>
-    </el-select>
+      @update:model-value="val => emit('setItem', node, val)"
+    />
 
     <!-- 红节点：获取方式下拉（购买默认；有三采集动作时可选；来自背包按 价格×(1-税率) 计价） -->
     <el-select
@@ -239,11 +233,6 @@ function onPinPointerDown(pinId: string, ev: PointerEvent) {
   }
   .del {
     color: #f56c6c;
-  }
-  .option-item {
-    display: flex;
-    align-items: center;
-    gap: 6px;
   }
   .metrics {
     margin-top: 6px;

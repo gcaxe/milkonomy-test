@@ -7,6 +7,7 @@ import { getItemDetailOf, getPriceOf } from "@/common/apis/game"
 import { getTrans } from "@/locales"
 import { getEnhanceableItemOptions } from "../utils/items"
 import { getProtectionOptionsOf } from "../utils/recipes"
+import PlanItemSelect from "./PlanItemSelect.vue"
 
 const props = defineProps<{
   node: GraphNode
@@ -189,21 +190,14 @@ function onToggle(e: PointerEvent) {
       </div>
 
       <!-- 第一个下拉：被强化物品（只接受 +0 的各种装备；解析后锁定） -->
-      <el-select
+      <PlanItemSelect
         v-model="gearValue"
         :disabled="isResolved"
-        filterable
+        :options="gearOptions"
         size="small"
         :placeholder="t('请选择被强化物品')"
         style="width: 100%"
-      >
-        <el-option v-for="opt in gearOptions" :key="opt.hrid" :label="opt.label" :value="opt.hrid">
-          <div class="option-item">
-            <ItemIcon :hrid="opt.hrid" :width="20" :height="20" />
-            <span>{{ opt.label }}</span>
-          </div>
-        </el-option>
-      </el-select>
+      />
 
       <!-- 第二个下拉：强化到+几（+2 ~ +20，默认 +5） -->
       <el-select
