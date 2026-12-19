@@ -52,6 +52,8 @@ export const useMultistepRecommendStore = defineStore("multistep-recommend", () 
     excludeItems: loadExcludeItems()
   })
   const run = shallowRef<SearchRun>()
+  // 只在本次页面会话中共用，不计入搜索条件，也不写入分享码。
+  const backgroundSearch = shallowRef(false)
   const checkupPlan = shallowRef<{ plan: MultistepPlan, limits: SupplyLimits }>()
-  return { filters, run, checkupPlan }
+  return { filters, run, checkupPlan, backgroundSearch }
 })

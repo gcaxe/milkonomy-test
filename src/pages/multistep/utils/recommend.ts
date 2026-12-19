@@ -6,6 +6,7 @@ import { balanceAndMutate, multistepPrice } from "./balance"
 import { buildPlan } from "./planGraph"
 import { buildMultistepCalculator, findProducingActionOf, getAlchemyActionOptionsOf, getFuncOutputPins, getProtectionOptionsOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB } from "./recipes"
 import { searchRoutes } from "./routeSearch"
+import { searchInWorker } from "./searchWorker"
 import { purchaseLimits } from "./supplies"
 
 export { buildPlan } from "./planGraph"
@@ -137,8 +138,9 @@ export async function collectSingleSteps(options: SearchOptions, signal?: AbortS
   return steps
 }
 
-export async function searchChains(options: SearchOptions, onProgress?: (p: SearchProgress) => void, signal?: AbortSignal) {
+export async function searchChains(options: SearchOptions, onProgress?: (p: SearchProgress) => void, signal?: AbortSignal, background?: { onFallback: () => void }) {
   const steps = await collectSingleSteps(options, signal)
+  if (background) return searchInWorker({ steps, options }, onProgress, signal ?? new AbortController().signal, background.onFallback)
   return searchRoutes(steps, options, onProgress, signal)
 }
 

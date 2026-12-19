@@ -188,6 +188,12 @@ onBeforeUnmount(cancel)
 onDeactivated(cancel)
 watch(key, cancel, { flush: "sync" })
 
+function onFallback() {
+  store.backgroundSearch = false
+  progress.value = { searched: 0, pre: 0, post: 0 }
+  ElMessage.warning(t("后台线程不可用，已切回普通搜索。"))
+}
+
 async function start() {
   if (computing.value || !ready.value || !valid.value) return
   const snapshot = key.value
@@ -204,7 +210,7 @@ async function start() {
     await new Promise(resolve => setTimeout(resolve, 20))
     const result = await searchChains(options.value, (p) => {
       progress.value = p
-    }, signal)
+    }, signal, store.backgroundSearch ? { onFallback } : undefined)
     if (!signal.aborted && snapshot === key.value) {
       store.run = { key: snapshot, elapsed: (performance.now() - startTime) / 1000, result }
     }
@@ -346,6 +352,9 @@ async function start() {
         <el-checkbox v-model="f.excludeCharms" :disabled="computing">
           {{ t('排除护符') }}
         </el-checkbox>
+        <el-checkbox v-model="store.backgroundSearch" :disabled="computing">
+          {{ t('CPU 后台搜索') }}
+        </el-checkbox>
         <el-button v-if="computing" @click="cancel">
           {{ t('取消搜索') }}
         </el-button>
@@ -360,6 +369,9 @@ async function start() {
           · {{ t('税前') }} {{ stats.pre.toLocaleString() }} · {{ t('税后') }} {{ stats.post.toLocaleString() }}
         </span>
         <span v-else-if="store.run" class="hint">{{ t('条件或行情已变化，请重新计算') }}</span>
+      </div>
+      <div v-if="store.backgroundSearch" class="hint mt-2">
+        {{ t('使用 1 个 CPU 线程与页面并行搜索，会额外占用内存。搜索上限不变，小范围搜索可能更慢。') }}
       </div>
       <div v-if="options.branchTarget" class="hint mt-2">
         {{ t('只搜索多根路线。分支目标须由第二个末端动作产出，不含平凡掉落。') }}
