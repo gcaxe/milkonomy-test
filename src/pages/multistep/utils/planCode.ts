@@ -6,7 +6,7 @@ import type { TaxMode } from "./routeSearch"
  * 配方码（如炉石卡组码）：配方与「数字+字母」字符串双向映射。
  *  - 有效字符只含 0-9a-zA-Z；
  *  - 以 # 结束，# 之后的内容为玩家自加注释（加载时忽略）；
- *  - 03 引用固定搜索配方，02 逐项记录物品与动作，仍可读取旧版 deflate-raw + Base62。
+ *  - 04 在 03 的固定配方上保留数量变化，02 逐项记录物品与动作，仍可读取旧版 deflate-raw + Base62。
  *
  * 紧凑结构：
  *  - h/a：hrid / actionHrid 字符串表（最占体积的重复部分只存一次）；
@@ -187,9 +187,10 @@ async function inflateRaw(bytes: Uint8Array): Promise<string> {
 // 旧编码把整个压缩结果视为非零大整数，不会带前导 0，保留 0 作为版本标记。
 const PREFIX = "02"
 const RECIPE_PREFIX = "03"
+const COUNTED_PREFIX = "04"
 
 // 生成两榜分享码时共用一次加载。失败后本页继续生成 02，避免每次展开都重试。
-// 收到 03 码则必须取表，允许网络恢复后重新导入，成功后也恢复 03 导出。
+// 收到 03 或 04 码则必须取表，允许网络恢复后重新导入，成功后也恢复短码导出。
 let tableUnavailable = false
 async function loadRecipeTable(purpose: "encode" | "decode") {
   if (tableUnavailable && purpose === "encode") return
@@ -204,8 +205,16 @@ async function loadRecipeTable(purpose: "encode" | "decode") {
 }
 
 export async function encodePlanCode(plan: MultistepPlan): Promise<string> {
-  const { writeBlueprint } = await import("./shortPlan")
-  return `${PREFIX}${writeBlueprint(_compactifyPlan(plan))}#`
+  const { writeBlueprint, writeRoute, blueprintRoute } = await import("./shortPlan")
+  const compact = _compactifyPlan(plan)
+  const candidate = blueprintRoute(plan.nodes, compact.w)
+  // 连同原料行、来源、出售方式、生成关系和线序逐项核对。无法无损还原时沿用完整蓝图。
+  if (candidate && JSON.stringify(_compactifyPlan(candidate.rebuilt)) === JSON.stringify(compact)) {
+    const { graph, mode, counts } = candidate
+    const recipes = (await loadRecipeTable("encode"))?.recipeCodes(graph)
+    if (recipes) return `${counts ? COUNTED_PREFIX : RECIPE_PREFIX}${writeRoute(graph, mode, recipes, counts)}#`
+  }
+  return `${PREFIX}${writeBlueprint(compact)}#`
 }
 
 export async function encodeRouteCode(graph: PlanGraph, mode: TaxMode): Promise<string> {
@@ -223,13 +232,14 @@ export async function decodePlanCode(code: string): Promise<MultistepPlan> {
   const body = code.trim().split("#")[0] ?? ""
   if (!body) throw new Error("配方码为空")
   if (body.startsWith("0")) {
-    const indexed = body.startsWith(RECIPE_PREFIX)
+    const counted = body.startsWith(COUNTED_PREFIX)
+    const indexed = counted || body.startsWith(RECIPE_PREFIX)
     if (!indexed && !body.startsWith(PREFIX)) throw new Error("未知配方码版本")
     const [{ readShortPlan }, recipes] = await Promise.all([
       import("./shortPlan"),
       indexed ? loadRecipeTable("decode") : undefined
     ])
-    const plan = readShortPlan(body.slice(PREFIX.length), recipes?.readRecipe)
+    const plan = readShortPlan(body.slice(PREFIX.length), recipes?.readRecipe, counted)
     return "nodes" in plan ? plan : _hydratePlan(plan)
   }
   const bytes = _fromBase62(body)

@@ -103,9 +103,65 @@ it("两代搜索码的税前、税后、多根和共用连线逐项一致，版�
     const previous = await decodePlanCode(original)
     const next = await decodePlanCode(`${latest} 公会备注`)
     expect(_compactifyPlan(next)).toEqual(_compactifyPlan(previous))
+    expect(await encodePlanCode(previous)).toBe(latest)
+    expect(await encodePlanCode(next)).toBe(latest)
+    await expect(decodePlanCode(`04${latest.slice(2)}`)).rejects.toThrow()
     await expect(decodePlanCode(`02${latest.slice(2)}`)).rejects.toThrow()
     await expect(decodePlanCode(`03${original.slice(2)}`)).rejects.toThrow()
     await expect(decodePlanCode(latest.slice(0, -2))).rejects.toThrow()
+  }
+})
+
+it("海盗配平码按固定顺序恢复跨组数量，省略的行和产物保持各自默认值", async () => {
+  const code = "040SAxlKaCiXfcH2006L5gy04ikXtF2r#"
+  const plan = await decodePlanCode(code)
+  expect(plan.rows.map(row => row.count)).toEqual([852.5, 1])
+  expect(plan.nodes.filter(n => n.kind === "var").map(n => n.count))
+    .toEqual([852.5, 1, 0, undefined, undefined, undefined, undefined, 7.125])
+  expect(await encodePlanCode(plan)).toBe(code)
+})
+
+it("多根蓝图转发只附加改过的数量，保留零、空值、同名原料和高精度", async () => {
+  const plan = await decodePlanCode("030IrHYrQH65Xv9cHJjQpouDvjg2glHF51pdS0E8Xh2J#")
+  expect(new Set(plan.rows.map(row => row.hrid)).size).toBeLessThan(plan.rows.length)
+  for (const [i, row] of plan.rows.entries()) {
+    row.count = [1234.567, 0, 0.0000123, 1][i]
+    plan.nodes.find(node => node.rowUid === row.uid)!.count = row.count
+  }
+  plan.nodes.find(n => n.varKind === "blue")!.count = 0
+  plan.nodes.at(-1)!.count = 10.25
+  const original = _compactifyPlan(plan)
+  const code = await encodePlanCode(plan)
+  expect(code).toMatch(/^04[0-9a-z]+#$/i)
+  expect(code.length).toBeLessThan(100)
+  expect(_compactifyPlan(plan)).toEqual(original)
+  const copy = await decodePlanCode(`${code} 配平备注`)
+  expect(_compactifyPlan(copy)).toEqual(original)
+  expect(await encodePlanCode(copy)).toBe(code)
+  for (const bad of [`02${code.slice(2)}`, `03${code.slice(2)}`, code.slice(0, -3)]) {
+    await expect(decodePlanCode(bad)).rejects.toThrow()
+  }
+})
+
+it("蓝图的行、来源、出售设置、引脚或线序有差异时完整保留手工编辑", async () => {
+  const edits: ((plan: MultistepPlan) => void)[] = [
+    p => p.rows.reverse(),
+    p => p.rows[1].count = 7,
+    p => p.nodes.find(n => n.varKind === "red")!.obtain = "backpack",
+    p => p.nodes.find(n => n.sellMode === "sell")!.sellMode = "keep",
+    p => p.nodes.find(n => n.varKind === "blue")!.level = 3,
+    p => p.nodes[0].actionHrid = "/actions/alchemy/future",
+    p => p.wires.reverse(),
+    p => p.wires[0].toPinId = p.wires[0].toPinId.replace(/:in:.+$/, ":in:999999999"),
+    p => p.wires.push({ ...p.wires[0], id: "duplicate" }),
+    p => p.wires.splice(0, 1)
+  ]
+  for (const edit of edits) {
+    const plan = await decodePlanCode("030Ip4LSKHJjQYlsDvjfldj00FJV#")
+    edit(plan)
+    const code = await encodePlanCode(plan)
+    expect(code).toMatch(/^02/)
+    expect(_compactifyPlan(await decodePlanCode(code))).toEqual(_compactifyPlan(plan))
   }
 })
 
@@ -160,6 +216,7 @@ it("取表失败时仍可分享 02，网络恢复后主动导入 03 即可恢复
   })
   try {
     const fallback = await encodeRouteCode(graph, "post")
+    expect(await encodePlanCode(buildPlan(graph, "post"))).toMatch(/^02/)
     expect(fallback).toMatch(/^02/)
     expect(_compactifyPlan(await decodePlanCode(fallback))).toEqual(_compactifyPlan(buildPlan(graph, "post")))
   } finally {

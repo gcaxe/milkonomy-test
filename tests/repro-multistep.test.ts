@@ -536,7 +536,7 @@ it("搜索配方编号覆盖当前可用的加工和炼金动作，所有档位�
 
 async function checkRouteCode(row: Match, mode: TaxMode) {
   const { buildPlan } = await import("@/pages/multistep/utils/recommend")
-  const { _compactifyPlan, encodeRouteCode, decodePlanCode } = await import("@/pages/multistep/utils/planCode")
+  const { _compactifyPlan, encodeRouteCode, encodePlanCode, decodePlanCode } = await import("@/pages/multistep/utils/planCode")
   const { balanceAndMutate } = await import("@/pages/multistep/utils/balance")
   const code = await encodeRouteCode(row, mode)
   expect(code).toMatch(row.route.some(n => n.step.enhance) ? /^02[A-Z0-9]+#$/i : /^03[A-Z0-9]+#$/i)
@@ -544,6 +544,15 @@ async function checkRouteCode(row: Match, mode: TaxMode) {
   expect(_compactifyPlan(decoded)).toEqual(_compactifyPlan(buildPlan(row, mode)))
   const result = balanceAndMutate(decoded.nodes, decoded.wires, decoded.rows)
   expect(result.dailyProfit).toBeCloseTo(row.profitPD, 2)
+  // 与蓝图的自动配平按钮一致，将红节点数量同步回原料行，再从蓝图转发。
+  for (const node of decoded.nodes) {
+    if (node.rowUid != null && node.count != null) decoded.rows[node.rowUid - 1].count = node.count
+  }
+  const shared = await encodePlanCode(decoded)
+  expect(shared.slice(0, 2)).toBe(code.startsWith("03") ? "04" : "02")
+  const copy = await decodePlanCode(shared)
+  expect(_compactifyPlan(copy)).toEqual(_compactifyPlan(decoded))
+  expect(balanceAndMutate(copy.nodes, copy.wires, copy.rows).dailyProfit).toBeCloseTo(row.profitPD, 2)
   return code.length
 }
 
