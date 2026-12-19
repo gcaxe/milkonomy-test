@@ -14,6 +14,7 @@ const props = defineProps<{ result: BalanceResult, plan: MultistepPlan, limits: 
 const { t } = useI18n()
 const target = ref(90)
 const tolerance = ref(20)
+const sameDay = ref(false)
 const custom = ref<number>()
 const simulation = shallowRef<Simulation>()
 const progress = ref<number>()
@@ -81,7 +82,8 @@ const checks = computed(() => {
   const capital = props.limits.capitalM == null ? Infinity : props.limits.capitalM * 1e6
   const bands = [1, 2, 3].map(k => ({ name: `±${k}σ`, width: k * s.sigma }))
   bands.push({ name: `±${tolerance.value}%`, width: Math.abs(s.mean) * tolerance.value / 100 })
-  return bands.map(b => ({ name: b.name, ...intervalCheck(s, b.width, target.value / 100, capital) }))
+  const maxHours = sameDay.value ? 24 : Infinity
+  return bands.map(b => ({ name: b.name, ...intervalCheck(s, b.width, target.value / 100, capital, maxHours) }))
 })
 const summary = computed(() => {
   const s = simulation.value
@@ -102,7 +104,7 @@ const summary = computed(() => {
     <template #header>
       <div class="line">
         <strong>{{ t('利润方差与资金区间') }}</strong>
-        <span class="note">{{ t('按起始数量模拟整批，不限 24 小时，不含备用项目。') }}</span>
+        <span class="note">{{ t('按起始数量模拟整批，不含备用项目。') }}</span>
       </div>
     </template>
     <div v-if="model.error" class="note">
@@ -150,9 +152,13 @@ const summary = computed(() => {
           <label>{{ t('相对误差（±%）') }}
             <el-input-number v-model="tolerance" :min="0.1" :precision="1" :value-on-clear="20" controls-position="right" />
           </label>
+          <el-checkbox v-model="sameDay">
+            {{ t('达标须在 24 小时内做完') }}
+          </el-checkbox>
         </div>
         <p class="note">
           {{ t('达标要求利润在区间内、货量够用且备料费不超预算。当前达标率沿用上方资金，留空视为不限。') }}
+          <span v-if="sameDay">{{ t('超时批次计为未达标。区间覆盖率仍只看利润。') }}</span>
         </p>
         <div class="bands">
           <section v-for="c in checks" :key="c.name" class="band">
@@ -172,11 +178,27 @@ const summary = computed(() => {
             <template v-if="c.checked">
               <div class="pair">
                 {{ t('复验达标率') }}
-                <b :class="{ warning: c.checked.rate < target / 100 }">{{ percent(c.checked.rate) }}</b>
+                <b :class="{ warning: !c.checked.met }">{{ percent(c.checked.rate) }}</b>
               </div>
               <small>95% CI · {{ c.checked.range.map(v => percent(v)).join(' ～ ') }}</small>
             </template>
             <small v-else>{{ t('估算样本中，即使资金不限也只有 {0} 达标。', [percent(c.ceiling)]) }}</small>
+            <details v-if="c.current < 1" class="failures">
+              <summary>{{ t('当前未达标原因') }}</summary>
+              <small>{{ t('复验共 {0} 批，按下列顺序每批只计首个原因。', [simulation.validation.length.toLocaleString()]) }}</small>
+              <div class="pair">
+                {{ t('利润超出区间') }}<b>{{ c.failures.outside.toLocaleString() }}</b>
+              </div>
+              <div class="pair">
+                {{ t('货量不足') }}<b>{{ c.failures.shortage.toLocaleString() }}</b>
+              </div>
+              <div v-if="sameDay" class="pair">
+                {{ t('超过 24 小时') }}<b>{{ c.failures.overtime.toLocaleString() }}</b>
+              </div>
+              <div class="pair">
+                {{ t('备料费超预算') }}<b>{{ c.failures.overBudget.toLocaleString() }}</b>
+              </div>
+            </details>
           </section>
         </div>
         <p class="note">
@@ -269,6 +291,14 @@ const summary = computed(() => {
   small {
     color: var(--el-text-color-regular);
     font-size: 13px;
+  }
+  .failures {
+    summary {
+      margin-top: 12px;
+    }
+    .pair {
+      margin-top: 4px;
+    }
   }
   .warning {
     color: var(--el-color-danger);

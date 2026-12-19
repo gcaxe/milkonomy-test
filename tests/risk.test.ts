@@ -73,6 +73,7 @@ it("区间和资金用不同样本拟合与检验，联合概率分母包括超�
   expect(s).toMatchObject({ mean: 2, variance: 2.5, contribution: [5, -2.5], idle: [0, 0.2] })
   const check = intervalCheck(s, 1, 0.4, 7)
   expect(check).toMatchObject({ lower: 1, upper: 3, coverage: 0.6, current: 0.2, required: 10, checked: { rate: 0.2 } })
+  expect(check.failures).toEqual({ outside: 2, shortage: 1, overtime: 0, overBudget: 1 })
   expect(intervalCheck(s, 1, 0.6).required).toBeNull()
   expect(wilson95(0, 100)[1]).toBeCloseTo(0.037, 3)
   expect(wilson95(100, 100)[0]).toBeCloseTo(0.963, 3)
@@ -86,4 +87,41 @@ it("固定收益区间收缩为一点，可取消且不返回部分样本", asyn
   const controller = new AbortController()
   controller.abort()
   await expect(simulateRisk(sample, 10, controller.signal)).rejects.toMatchObject({ name: "AbortError" })
+})
+
+it("按一天内做完估算联合达标资金，超时和缺货不从分母移除，复验独立计算", async () => {
+  let i = 0
+  const s = await simulateRisk(() => {
+    const index = i++ % 5
+    const validation = i > 5
+    return {
+      profit: 10,
+      hours: [25, 24, 8, validation ? 26 : 20, 21][index],
+      stocked: index !== 2,
+      cash: [1, 2, 3, 4, 5][index],
+      byStep: [10],
+      active: [true]
+    }
+  }, 5)
+  const anyTime = intervalCheck(s, 0, 0.6, 2)
+  expect(anyTime).toMatchObject({ coverage: 1, ceiling: 0.8, current: 0.4, required: 4, checked: { rate: 0.6, met: true } })
+  const sameDay = intervalCheck(s, 0, 0.6, 2, 24)
+  expect(sameDay).toMatchObject({ coverage: 1, ceiling: 0.6, current: 0.2, required: 5, checked: { rate: 0.4, met: false } })
+  expect(anyTime.failures).toEqual({ outside: 0, shortage: 1, overtime: 0, overBudget: 2 })
+  expect(sameDay.failures).toEqual({ outside: 0, shortage: 1, overtime: 2, overBudget: 1 })
+  expect(sameDay.checked?.range).toEqual(wilson95(2, 5))
+  expect(intervalCheck(s, 0, 0.8, Infinity, 24)).toMatchObject({ current: 0.4, required: null, checked: null })
+  expect(intervalCheck(s, 0, 0.6, 2)).toEqual(anyTime)
+})
+
+it("目标 99.9% 恰好需要一万批中的 9990 批，不因百分数转换尾差多取一批", async () => {
+  let i = 0
+  const s = await simulateRisk(() => {
+    const j = i++ % 10000
+    return { profit: 1, cash: j + 1, stocked: j < 9990, byStep: [1], active: [true], hours: 1 }
+  })
+  const exact = intervalCheck(s, 0, 99.9 / 100)
+  expect(exact).toMatchObject({ required: 9990, checked: { rate: 0.999, met: true } })
+  expect(intervalCheck(s, 0, 0.999001).required).toBeNull()
+  expect(intervalCheck(s, 0, 0.000001).required).toBe(1)
 })

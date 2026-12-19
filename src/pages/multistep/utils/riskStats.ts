@@ -77,23 +77,40 @@ export function wilson95(hits: number, n: number) {
   return [Math.max(0, (center - radius) / scale), Math.min(1, (center + radius) / scale)]
 }
 
-export function intervalCheck(s: Simulation, width: number, target: number, capital = Infinity) {
-  if (!(width >= 0 && target > 0 && target <= 1)) throw new RangeError("invalid interval")
+/** 例如 99.9 / 100 × 10000 在双精度中略大于 9990。只对整数附近的乘除尾差取整。 */
+function requiredHits(n: number, target: number) {
+  const count = n * target
+  return Math.max(1, Math.ceil(count - 2 * Number.EPSILON * count))
+}
+
+export function intervalCheck(s: Simulation, width: number, target: number, capital = Infinity, maxHours = Infinity) {
+  if (!(width >= 0 && target > 0 && target <= 1 && maxHours > 0)) throw new RangeError("invalid interval")
   const lower = s.mean - width
   const upper = s.mean + width
   const inside = (o: Observation) => o.profit >= lower && o.profit <= upper
-  // 不在区间或货量不足的样本，即使无限资金也不达标。分母必须用全体模拟次数。
-  const eligible = s.estimate.filter(o => o.stocked && inside(o)).map(o => o.cash).sort((a, b) => a - b)
-  const rank = Math.ceil(s.estimate.length * target)
+  // 分母始终是全体批次。只有同时满足利润、货量和工时的样本才有可能通过备料资金要求。
+  const eligible = s.estimate.filter(o => o.stocked && o.hours <= maxHours && inside(o)).map(o => o.cash).sort((a, b) => a - b)
+  const rank = requiredHits(s.estimate.length, target)
   const required = rank <= eligible.length ? Math.ceil(eligible[rank - 1]) : null
-  let covered = 0
+  // 当前预算下按固定顺序归因，每个未达标批次只统计一次。
+  const failures = { outside: 0, shortage: 0, overtime: 0, overBudget: 0 }
   let current = 0
   let hits = 0
   for (const o of s.validation) {
-    if (!inside(o)) continue
-    covered++
-    if (!o.stocked) continue
+    if (!inside(o)) {
+      failures.outside++
+      continue
+    }
+    if (!o.stocked) {
+      failures.shortage++
+      continue
+    }
+    if (o.hours > maxHours) {
+      failures.overtime++
+      continue
+    }
     if (o.cash <= capital) current++
+    else failures.overBudget++
     if (required != null && o.cash <= required) hits++
   }
   const n = s.validation.length
@@ -102,8 +119,9 @@ export function intervalCheck(s: Simulation, width: number, target: number, capi
     upper,
     required,
     ceiling: eligible.length / s.estimate.length,
-    coverage: covered / n,
+    coverage: (n - failures.outside) / n,
+    failures,
     current: current / n,
-    checked: required == null ? null : { rate: hits / n, range: wilson95(hits, n) }
+    checked: required == null ? null : { rate: hits / n, range: wilson95(hits, n), met: hits >= requiredHits(n, target) }
   }
 }
