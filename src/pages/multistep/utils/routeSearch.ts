@@ -110,6 +110,15 @@ const ATTEMPTS_PER_TURN = 16
 // 按游标轮次分配，不是硬性路线配额。深搜一次还能产生多个副产物分支，频率过高会挤掉短配方。
 const LONG_SEARCH_INTERVAL = 32
 
+// 分支择优和入榜必须采用相同的运算顺序。先除时间再乘金额，可能把恰好达标的路线排除。
+function perDay(amount: number, time: number) {
+  return amount * DAY / time
+}
+
+function profitRatio(profit: number, cost: number) {
+  return cost > 0 ? profit / cost : 0
+}
+
 function indexStep(step: Step, threshold: number): IndexedStep {
   let cost = step.hiddenCost
   let missing = 0
@@ -123,7 +132,7 @@ function indexStep(step: Step, threshold: number): IndexedStep {
     revenue += item.count * item.price
     tax += item.count * item.tax
   }
-  const daily = missing ? -Infinity : (revenue - cost) * DAY / step.time
+  const daily = missing ? -Infinity : perDay(revenue - cost, step.time)
   return { step, daily, cost, revenue, tax, missing, time: step.time, low: daily >= threshold ? 0 : 1 }
 }
 
@@ -474,8 +483,18 @@ function branchRanking(options: SearchOptions, limits: Limits) {
   let postFloor = -Infinity
   function consider(totals: Totals, demand: number[], parent: Candidate, entry: Consumer, actions: number, slot: Slot, savedTax: number, links?: ExtraLink[]) {
     if (totals.missing) return
-    const runs = DAY / totals.time
-    let fraction = coverage(options.capital, totals.cost * runs)
+    // 此处是已完成的分支。普通与共用方案单独检查，不能用普通方案的亏损剪掉共用方案。
+    const before = totals.revenue - totals.cost
+    const after = before - totals.tax
+    const minRate = options.profitRateMin / 100
+    const preEligible = profitRatio(before, totals.cost) > minRate
+    const postEligible = profitRatio(after, totals.cost) > minRate
+    if (!preEligible && !postEligible) return
+    const preDaily = perDay(before, totals.time)
+    const postDaily = perDay(after, totals.time)
+    // 没有备用项目时，限购只能压低正收益。两榜满负荷都无法胜出就不必再逐项查限购。
+    if (!options.standbyPD && Math.max(0, preDaily) <= preFloor && Math.max(0, postDaily) <= postFloor) return
+    let fraction = coverage(options.capital, perDay(totals.cost, totals.time))
     // 主干的净外购量可复用。分支按各个输入分别抵扣共用量，自动消耗也计入同一上限。
     for (let k = 0; k < limits.length; k++) {
       let needed = demand[k]
@@ -483,16 +502,13 @@ function branchRanking(options: SearchOptions, limits: Limits) {
         const edge = links?.find(e => e.input === input)
         needed += externalAmount(entry.step.inputs[input].count * actions, parent.parts, edge)
       }
-      fraction = Math.min(fraction, coverage(limits[k][1], needed * runs))
+      fraction = Math.min(fraction, coverage(limits[k][1], perDay(needed, totals.time)))
     }
     if (!(fraction > 0)) return
-    const before = totals.revenue - totals.cost
-    const after = before - totals.tax
-    const pre = withStandby(before * runs * fraction, fraction, options.standbyPD)
-    const post = withStandby(after * runs * fraction, fraction, options.standbyPD)
-    const minProfit = totals.cost * options.profitRateMin / 100
-    const usePre = pre > preFloor && pre >= options.minDaily && before > minProfit
-    const usePost = post > postFloor && post >= options.minDaily && after > minProfit
+    const pre = withStandby(preDaily * fraction, fraction, options.standbyPD)
+    const post = withStandby(postDaily * fraction, fraction, options.standbyPD)
+    const usePre = preEligible && pre > preFloor && pre >= options.minDaily
+    const usePost = postEligible && post > postFloor && post >= options.minDaily
     if (!usePre && !usePost) return
     // 只有可能入榜时才复制图，避免为落选分支反复分配节点和边。
     const { parts } = parent
@@ -663,42 +679,50 @@ function directEstimate(step: Step, mode: TaxMode, options: SearchOptions, limit
   return { hours: 24 * fraction, limitedProfitPD, combinedProfitPD: withStandby(limitedProfitPD, fraction, options.standbyPD) }
 }
 
+/** 资金和限购与税率无关。只有通过利润率等初筛的候选才需要计算。 */
+function routeSupply(candidate: Candidate, options: SearchOptions, limits: Limits) {
+  const { parts, totals, extra } = candidate
+  let start = 0
+  for (let i = 1; i < parts.length; i++) {
+    if (parts[i].consumer === start && parts[i].input === 0) start = i
+  }
+  const startItem = parts[start].step.inputs[0].hrid
+  const startPD = perDay(purchaseDemand(parts, extra, startItem), totals.time)
+  const costPD = perDay(totals.cost, totals.time)
+  let fraction = coverage(options.capital, costPD)
+  for (const [hrid, available] of limits) {
+    const needed = hrid === startItem ? startPD : perDay(purchaseDemand(parts, extra, hrid), totals.time)
+    fraction = Math.min(fraction, coverage(available, needed))
+  }
+  return { startItem, startPD, costPD, fraction }
+}
+
 function leaderboard(mode: TaxMode, options: SearchOptions, limits: Limits) {
   const ranking = createRouteRanking()
   const directByStep = new Map<Step, DirectEstimate | null>()
   // 与 searched 使用相同的计数单位。每次尝试只记本榜首个未通过的条件，不计剪枝跳过的图。
   const rejected = { branch: 0, missing: 0, rate: 0, daily: 0, primary: 0, invalid: 0, unavailable: 0, limited: 0 }
-  function reject(reason: keyof typeof rejected) {
+  function reject(reason: keyof typeof rejected): undefined {
     rejected[reason]++
   }
   let count = 0
-  function add(candidate: Candidate | undefined, finalPin: number) {
+  function add(candidate: Candidate | undefined, finalPin: number, pre?: { match: Match, supply: ReturnType<typeof routeSupply> }) {
     if (!candidate) return reject("branch")
     const { parts, totals, extra, savedTax } = candidate
     if (totals.missing) return reject("missing")
     const profit = totals.revenue - totals.cost - (mode === "post" ? totals.tax : 0)
-    const profitRate = totals.cost > 0 ? profit / totals.cost : 0
-    const profitPD = profit * DAY / totals.time
+    const profitRate = profitRatio(profit, totals.cost)
+    const profitPD = perDay(profit, totals.time)
     // 填写备用项目后，只有算出可做工时才能用最低日利润筛选。利润率始终只看整链。
     if (!(profitRate > options.profitRateMin / 100)) return reject("rate")
     if (!options.standbyPD && profitPD < options.minDaily) return reject("daily")
-    const primaryShare = primaryTime(parts, options.primary) / totals.time
+    const primaryShare = pre?.match.primaryShare ?? primaryTime(parts, options.primary) / totals.time
     if (!validShare(primaryShare, options)) return reject("primary")
     const final = parts[0].step.outputs[finalPin]
     const profitPerUnit = profit / final.count
     if (![profitPD, profitRate, profitPerUnit].every(Number.isFinite)) return reject("invalid")
-    let start = 0
-    for (let i = 1; i < parts.length; i++) {
-      if (parts[i].consumer === start && parts[i].input === 0) start = i
-    }
-    const startItem = parts[start].step.inputs[0].hrid
-    const startPD = purchaseDemand(parts, extra, startItem) * DAY / totals.time
-    const costPD = totals.cost * DAY / totals.time
-    let fraction = coverage(options.capital, costPD)
-    for (const [hrid, available] of limits) {
-      const needed = hrid === startItem ? startPD : purchaseDemand(parts, extra, hrid) * DAY / totals.time
-      fraction = Math.min(fraction, coverage(available, needed))
-    }
+    const supply = pre?.supply ?? routeSupply(candidate, options, limits)
+    const { startItem, startPD, costPD, fraction } = supply
     const limitedProfitPD = fraction * profitPD
     const combinedProfitPD = withStandby(limitedProfitPD, fraction, options.standbyPD)
     if (!(fraction > 0)) return reject("unavailable")
@@ -714,14 +738,14 @@ function leaderboard(mode: TaxMode, options: SearchOptions, limits: Limits) {
       directByStep.set(root, direct)
     }
     const difference = direct == null ? null : combinedProfitPD - direct.combinedProfitPD
-    ranking.add({
+    const match: Match = {
       direct,
       advantagePD: difference != null && Math.abs(difference) < 1e-6 ? 0 : difference,
       hours: 24 * fraction,
       limitedProfitPD,
       combinedProfitPD,
       startPD,
-      route: parts.slice(),
+      route: pre?.match.route ?? parts.slice(),
       extra,
       savedTaxPD: savedTax * DAY / totals.time,
       primaryShare,
@@ -734,7 +758,9 @@ function leaderboard(mode: TaxMode, options: SearchOptions, limits: Limits) {
       profitPerUnit,
       taxPD: Math.max(0, totals.tax * DAY / totals.time),
       costPD
-    })
+    }
+    ranking.add(match)
+    return { match, supply }
   }
   return { add, ranking, rejected, get count() {
     return count
@@ -872,8 +898,9 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
   function record(candidate: Candidate | undefined, finalPin: number) {
     if (searched >= options.maxPaths) return false
     searched++
-    pre.add(candidate, finalPin)
-    post.add(candidate, finalPin)
+    // 仅复用同一次尝试的图和工时、外购量。两榜仍分别结算利润、筛选和统计落选原因。
+    const beforeTax = pre.add(candidate, finalPin)
+    post.add(candidate, finalPin, beforeTax)
     return true
   }
 
