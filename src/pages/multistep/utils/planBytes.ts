@@ -1,4 +1,5 @@
 import ids from "./planIds.json"
+import { PlanImportError } from "./planImportError"
 
 // 5 字节装进 7 个 Base62 字符。每块独立，保留零字节，长码的转换耗时随长度线性增长。
 const digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -28,7 +29,9 @@ export function idOf(hrid: string) {
 }
 
 export function hridOf(id: number) {
-  return byId.get(id) ?? invalid()
+  const hrid = byId.get(id)
+  if (hrid == null) throw new PlanImportError("unknown")
+  return hrid
 }
 
 export class PlanWriter {

@@ -1,6 +1,7 @@
 import type { GraphNode, GraphWire, MultistepPlan, UpupItemRow } from "../types"
 import type { PlanGraph } from "./planGraph"
 import type { TaxMode } from "./routeSearch"
+import { PlanImportError } from "./planImportError"
 
 /**
  * 配方码（如炉石卡组码）：配方与「数字+字母」字符串双向映射。
@@ -226,18 +227,21 @@ export async function encodeRouteCode(graph: PlanGraph, mode: TaxMode): Promise<
   return `${recipes ? RECIPE_PREFIX : PREFIX}${writeRoute(graph, mode, recipes)}#`
 }
 
-/** 解析配方码：忽略 # 后的注释；返回可交给「读取配方」加载的配方 */
+/** 公会消息可能带换行、零宽空格或全角井号。保留大小写，其他字符仍须通过原格式校验。 */
 export async function decodePlanCode(code: string): Promise<MultistepPlan> {
-  const body = code.trim().split("#")[0] ?? ""
+  const body = code.split(/[#＃]/u, 1)[0].replace(/[\s\u200B\u2060]+/gu, "")
   if (!body) throw new Error("配方码为空")
+  if (/[^a-z0-9]/i.test(body)) throw new Error("配方码包含无效字符")
   if (body.startsWith("0")) {
     const counted = body.startsWith(COUNTED_PREFIX)
     const indexed = counted || body.startsWith(RECIPE_PREFIX)
-    if (!indexed && !body.startsWith(PREFIX)) throw new Error("未知配方码版本")
+    if (!indexed && !body.startsWith(PREFIX)) throw new PlanImportError("unknown")
     const [{ readShortPlan }, recipes] = await Promise.all([
       import("./shortPlan"),
       indexed ? loadRecipeTable("decode") : undefined
-    ])
+    ]).catch((cause: unknown) => {
+      throw new PlanImportError("load", { cause })
+    })
     const plan = readShortPlan(body.slice(PREFIX.length), recipes?.readRecipe, counted)
     return "nodes" in plan ? plan : _hydratePlan(plan)
   }

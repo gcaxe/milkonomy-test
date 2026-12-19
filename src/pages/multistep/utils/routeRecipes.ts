@@ -1,6 +1,7 @@
 import type { PlanReader } from "./planBytes"
 import type { PlanGraph } from "./planGraph"
 import { hridOf, idOf } from "./planBytes"
+import { PlanImportError } from "./planImportError"
 import rows from "./planRecipes.json"
 
 type Step = PlanGraph["route"][number]["step"]
@@ -77,7 +78,8 @@ export function recipeCodes(graph: PlanGraph) {
 }
 
 export function readRecipe(reader: PlanReader): Step {
-  const code = reader.uint(recipes.length * 3 - 1)
+  const code = reader.uint()
+  if (code >= recipes.length * 3) throw new PlanImportError("unknown")
   const [main, action, inputs, outputs, catalysts] = recipes[Math.floor(code / 3)]
   const catalystRank = code % 3 as 0 | 1 | 2
   if (catalystRank && !catalysts) throw new Error("配方不支持催化剂")

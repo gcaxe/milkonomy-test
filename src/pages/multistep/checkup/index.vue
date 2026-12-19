@@ -17,6 +17,7 @@ import { usePriceStore } from "@/pinia/stores/price"
 import { balanceAndMutate } from "../utils/balance"
 import { dailyOutputs } from "../utils/outputs"
 import { decodePlanCode } from "../utils/planCode"
+import { planImportMessage } from "../utils/planImportError"
 import { loadRecipes } from "../utils/planStore"
 import { planSupplies, withStandby } from "../utils/supplies"
 import RiskPanel from "./RiskPanel.vue"
@@ -84,7 +85,7 @@ async function loadFromCode() {
     selectedName.value = ""
   } catch (e: any) {
     console.error(e)
-    error.value = t("配方码无效，请检查后重试")
+    error.value = t(planImportMessage(e))
     result.value = null
   } finally {
     codeLoading.value = false

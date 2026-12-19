@@ -6,6 +6,7 @@ import { PlanReader, PlanWriter } from "@/pages/multistep/utils/planBytes"
 import { _compactifyPlan, decodePlanCode, encodePlanCode, encodeRouteCode } from "@/pages/multistep/utils/planCode"
 import { buildPlan } from "@/pages/multistep/utils/planGraph"
 import ids from "@/pages/multistep/utils/planIds.json"
+import { planImportMessage } from "@/pages/multistep/utils/planImportError"
 
 it("编号表覆盖全部物品和动作，历史编号不可重排或复用", () => {
   const data = JSON.parse(readFileSync("public/data/data.json", "utf8"))
@@ -32,6 +33,26 @@ it("兼容旧版压缩配方码及井号后的公会注释", async () => {
   expect(code).toMatch(/^02[A-Z0-9]+#$/i)
   expect(code.length).toBeLessThan(old.length / 2)
   expect(_compactifyPlan(await decodePlanCode(code))).toEqual(_compactifyPlan(plan))
+})
+
+it("从公会消息复制的旧码和 02、03、04 码允许换行、零宽空格和全角注释，仍拒绝错字", async () => {
+  for (const code of [
+    "30V54ip7gQpB1mqponP424FhvvtArVyAm0MvT1zst8aXyjOmHglW4qwLKfxVwBzb3VJdncys4sigBniPDNkRnCY00BEn#",
+    "0209PcNQSEMsLsVo0IcidRU2LKdyD6ERZ1OtADbstbXgAVj9Ai80003b9#",
+    "030E6y1kOCiXfcH2001nj#",
+    "040SAxlKaCiXfcH2006L5gy04ikXtF2r#"
+  ]) {
+    const original = _compactifyPlan(await decodePlanCode(code))
+    const copied = `\u200B${code.slice(0, 1)}\u2060${code.slice(1, 6)}\r\n\u3000${code.slice(6, -1)} \t`
+    for (const suffix of ["＃公会分享 #第二行", "#备注＃", ""]) {
+      expect(_compactifyPlan(await decodePlanCode(copied + suffix))).toEqual(original)
+    }
+    await expect(decodePlanCode(`${code.slice(0, 5)}，${code.slice(5)}`)).rejects.toThrow()
+    if (code.startsWith("0")) {
+      const wrong = code[6] === "a" ? "b" : "a"
+      await expect(decodePlanCode(`${code.slice(0, 6)}\n${wrong}${code.slice(7)}`)).rejects.toThrow()
+    }
+  }
 })
 
 it("历史短码不依赖当前物品顺序、装配、报价或搜索结果", async () => {
@@ -83,6 +104,23 @@ it("分块编码保留零字节和各种尾块，超长整数、损坏字符、�
   for (const bad of [code.slice(0, -2), `02!${code.slice(3)}`, `09${code.slice(2)}`, `02Z${code.slice(3)}`, "02zzzzzzz#"]) {
     await expect(decodePlanCode(bad)).rejects.toThrow()
   }
+})
+
+it("校验通过但编号或版本未知时提示刷新，损坏的短码仍提示检查", async () => {
+  for (const [prefix, values] of [
+    ["03", [3, 1, Number.MAX_SAFE_INTEGER]],
+    ["02", [1, 1, 0, Number.MAX_SAFE_INTEGER]]
+  ] as const) {
+    const out = new PlanWriter()
+    for (const value of values) out.uint(value)
+    const body = out.finish()
+    for (const version of [prefix, "09"]) {
+      await expect(decodePlanCode(`${version}${body}#`)).rejects.toThrow("当前页面不认识此配方编号或版本")
+    }
+    const wrong = body.startsWith("1") ? "0" : "1"
+    await expect(decodePlanCode(`${prefix}${wrong}${body.slice(1)}#`)).rejects.toThrow("配方码无效")
+  }
+  expect(planImportMessage(new Error("unexpected error"))).toBe("配方码无效，请检查后重试")
 })
 
 it("搜索配方只能追加，退役编号不能被重排或复用", () => {
@@ -332,6 +370,7 @@ it("取表失败时仍可分享 02，网络恢复后主动导入 03 即可恢复
     throw new Error("模拟编号表下载失败")
   })
   try {
+    await expect(decodePlanCode(indexed)).rejects.toThrow("配方数据加载失败")
     const fallback = await encodeRouteCode(graph, "post")
     expect(await encodePlanCode(buildPlan(graph, "post"))).toMatch(/^02/)
     expect(fallback).toMatch(/^02/)
