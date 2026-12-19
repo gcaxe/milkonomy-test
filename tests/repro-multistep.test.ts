@@ -539,7 +539,7 @@ async function checkRouteCode(row: Match, mode: TaxMode) {
   const { _compactifyPlan, encodeRouteCode, encodePlanCode, decodePlanCode } = await import("@/pages/multistep/utils/planCode")
   const { balanceAndMutate } = await import("@/pages/multistep/utils/balance")
   const code = await encodeRouteCode(row, mode)
-  expect(code).toMatch(row.route.some(n => n.step.enhance) ? /^02[A-Z0-9]+#$/i : /^03[A-Z0-9]+#$/i)
+  expect(code).toMatch(/^03[A-Z0-9]+#$/i)
   const decoded = await decodePlanCode(`${code} 公会分享`)
   expect(_compactifyPlan(decoded)).toEqual(_compactifyPlan(buildPlan(row, mode)))
   const result = balanceAndMutate(decoded.nodes, decoded.wires, decoded.rows)
@@ -549,7 +549,7 @@ async function checkRouteCode(row: Match, mode: TaxMode) {
     if (node.rowUid != null && node.count != null) decoded.rows[node.rowUid - 1].count = node.count
   }
   const shared = await encodePlanCode(decoded)
-  expect(shared.slice(0, 2)).toBe(code.startsWith("03") ? "04" : "02")
+  expect(shared).toMatch(/^04/)
   const copy = await decodePlanCode(shared)
   expect(_compactifyPlan(copy)).toEqual(_compactifyPlan(decoded))
   expect(balanceAndMutate(copy.nodes, copy.wires, copy.rows).dailyProfit).toBeCloseTo(row.profitPD, 2)
@@ -962,7 +962,7 @@ it("三造加强化必须自制本体，保护材料与自动金币按蓝图计�
       const { post } = await searchChains({ ...searchDefaults, maxII: 2, maxPaths: 500, primary: "crafting", target, excludeEquipment: false, enhance: { enhanceLevel: 10, protectLevel } })
       const row = post.find(m => m.route.length === 2)!
       expect(row).toBeTruthy()
-      await checkRouteCode(row, "post")
+      expect(await checkRouteCode(row, "post")).toBeLessThan(35)
       expect(row.route[1]).toMatchObject({ consumer: 0, input: 0, step: { mainItemHrid: target, funcClass: "A" } })
       const { plan } = evaluateMatch(row, "post")
       expect(plan.rows.some(r => r.hrid === "/items/coin")).toBe(false)
@@ -1018,6 +1018,7 @@ it("三造加强化在便宜保护材料限购时保留替代品，两榜按可�
       expect(replacement.hours).toBe(24)
       expect(cheap.hours).toBeLessThan(24)
       for (const row of twoSteps(limited)) {
+        await checkRouteCode(row, mode)
         const { plan } = evaluateMatch(row, mode)
         const decoded = await decodePlanCode(await encodePlanCode(plan))
         expect(decoded.nodes.find(n => n.funcClass === "C")?.protectionHrid).toBe(row.route[0].step.enhance?.protectionHrid)

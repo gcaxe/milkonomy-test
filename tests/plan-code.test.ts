@@ -87,6 +87,8 @@ it("分块编码保留零字节和各种尾块，超长整数、损坏字符、�
 
 it("搜索配方只能追加，退役编号不能被重排或复用", () => {
   const recipes = JSON.parse(readFileSync("src/pages/multistep/utils/planRecipes.json", "utf8"))
+  expect(createHash("sha256").update(JSON.stringify(recipes.slice(0, 3444))).digest("hex"))
+    .toBe("e3984775a2421beec27293292f954e4f940a1642be04bbd362dcd77d5e6a96f4")
   expect(createHash("sha256").update(JSON.stringify(recipes.slice(0, 2912))).digest("hex"))
     .toBe("bb3996368a0c49bc9615e0f2b4063001fa7e39fa0127a7342e4a71fedcf19621")
 })
@@ -186,6 +188,121 @@ it("动作引脚、催化剂或产物列表变更时回退到逐项记录，保�
     { outputs: [pin("future_coin"), ...step.outputs.slice(1)] }
   ]) {
     const graph = route({ ...step, ...variant })
+    const code = await encodeRouteCode(graph, "post")
+    expect(code).toMatch(/^02/)
+    expect(_compactifyPlan(await decodePlanCode(code))).toEqual(_compactifyPlan(buildPlan(graph, "post")))
+  }
+})
+
+it("编号表覆盖当前数据中的全部强化材料及其顺序", async () => {
+  const { recipeCodes } = await import("@/pages/multistep/utils/routeRecipes")
+  const data = JSON.parse(readFileSync("public/data/data.json", "utf8"))
+  const missing: string[] = []
+  for (const gear of Object.keys(data.itemDetailMap)) {
+    const costs: { itemHrid: string }[] = data.itemDetailMap[gear].enhancementCosts
+    if (!costs?.length) continue
+    const protectionHrid = "/items/mirror_of_protection"
+    const step = {
+      funcClass: "C" as const,
+      actionHrid: "/actions/enhancing/enhance",
+      mainItemHrid: gear,
+      catalystRank: 0 as const,
+      enhance: { enhanceLevel: 10, protectLevel: 7, protectionHrid },
+      inputs: [gear, ...costs.map(c => c.itemHrid), protectionHrid].map(hrid => ({ hrid, auto: hrid === "/items/coin" })),
+      outputs: [{ hrid: gear }]
+    }
+    if (!recipeCodes({ route: [{ step, consumer: -1, input: -1, output: -1 }], extra: [] })) missing.push(gear)
+  }
+  expect(missing).toEqual([])
+})
+
+it("历史强化码转发保留金币后的保护材料，起保等于目标时不产生多余引脚", async () => {
+  for (const [old, current] of [
+    ["0209QlWIU0l1OiWcDgbKquXD0OgwYW09PGetU03JWOeg0LPKRYA3Ta4WGL0ByZLcq04gfFCrEtkPYma3kJpsIrAVj0vJI000bw#", "030Ip9c7O0a72SAl0bWSM8G0Wpneym37f#"],
+    ["0204ixsaA0l4nu5MDgbKquXD0OhPc2000nm340kxpudA0ADXaKJDgbJCNH0IlnNIWEe9#", "030E7LyP40oB2Bkx0bWSM4mGl6#"]
+  ]) {
+    const before = await decodePlanCode(old)
+    const after = await decodePlanCode(current)
+    expect(_compactifyPlan(after)).toEqual(_compactifyPlan(before))
+    expect(await encodePlanCode(before)).toBe(current)
+  }
+})
+
+it("固定强化配方不接受越界等级、错误的起保顺序或用动作编号作为保护物品", async () => {
+  for (const [level, protect, hrid] of [
+    [21, 7, "/items/cursed_ball"],
+    [10, 1, "/items/cursed_ball"],
+    [10, 11, "/items/cursed_ball"],
+    [10, 7, "/actions/alchemy/coinify"]
+  ] as const) {
+    const out = new PlanWriter()
+    for (const n of [4, 1, 3111 * 3, level, protect]) out.uint(n) // 单步咒怨之弓强化
+    out.id(hrid)
+    out.uint(0)
+    out.uint(0)
+    await expect(decodePlanCode(`03${out.finish()}#`)).rejects.toThrow()
+  }
+})
+
+it("强化搜索码按本体、材料、自动金币和保护引脚顺序还原，配平后保留数量与等级", async () => {
+  const data = JSON.parse(readFileSync("public/data/data.json", "utf8"))
+  const gear = "/items/earrings_of_rare_find"
+  const mirror = "/items/mirror_of_protection"
+  const pin = (hrid: string) => ({ hrid, auto: hrid === "/items/coin" })
+  const costs = data.itemDetailMap[gear].enhancementCosts.map((item: { itemHrid: string }) => pin(item.itemHrid))
+  for (const [protectLevel, protectionHrid] of [[7, gear], [7, mirror], [10, mirror]] as const) {
+    const step = {
+      funcClass: "C" as const,
+      actionHrid: "/actions/enhancing/enhance",
+      mainItemHrid: gear,
+      catalystRank: 0 as const,
+      enhance: { enhanceLevel: 10, protectLevel, protectionHrid },
+      inputs: [pin(gear), ...costs, ...(protectLevel < 10 ? [pin(protectionHrid)] : []), { hrid: "/items/efficiency_tea", auto: true }],
+      outputs: [pin(gear)]
+    }
+    const graph = { route: [{ step, consumer: -1, input: -1, output: -1 }], extra: [] }
+    for (const mode of ["pre", "post"] as const) {
+      const code = await encodeRouteCode(graph, mode)
+      expect(code).toMatch(/^03/)
+      const plan = await decodePlanCode(code)
+      expect(_compactifyPlan(plan)).toEqual(_compactifyPlan(buildPlan(graph, mode)))
+      expect(await encodePlanCode(plan)).toBe(code)
+      expect(plan.wires.some(w => w.toPinId === "f0:in:4")).toBe(protectLevel < 10)
+      expect(plan.rows.map(r => r.hrid)).not.toContain("/items/coin")
+      for (const [i, row] of plan.rows.entries()) {
+        row.count = (i + 1) * 2.375
+        plan.nodes.find(n => n.rowUid === row.uid)!.count = row.count
+      }
+      const counted = await encodePlanCode(plan)
+      expect(counted).toMatch(/^04/)
+      expect(_compactifyPlan(await decodePlanCode(counted))).toEqual(_compactifyPlan(plan))
+    }
+  }
+})
+
+it("强化材料、保护引脚或金币位置与固定编号不符时沿用完整码", async () => {
+  const gear = "/items/cotton_gloves"
+  const mirror = "/items/mirror_of_protection"
+  const coin = { hrid: "/items/coin", auto: true }
+  const fabric = { hrid: "/items/cotton_fabric" }
+  const protection = { hrid: mirror }
+  for (const materials of [
+    [coin, fabric, protection],
+    [fabric, protection],
+    [fabric, coin, { hrid: gear }],
+    [fabric, coin, { hrid: "/items/new_cost" }, protection],
+    [fabric, { hrid: "/items/coin" }, protection]
+  ]) {
+    const step = {
+      funcClass: "C" as const,
+      actionHrid: "/actions/enhancing/enhance",
+      mainItemHrid: gear,
+      catalystRank: 0 as const,
+      enhance: { enhanceLevel: 8, protectLevel: 4, protectionHrid: mirror },
+      inputs: [{ hrid: gear }, ...materials],
+      outputs: [{ hrid: gear }]
+    }
+    const graph = { route: [{ step, consumer: -1, input: -1, output: -1 }], extra: [] }
     const code = await encodeRouteCode(graph, "post")
     expect(code).toMatch(/^02/)
     expect(_compactifyPlan(await decodePlanCode(code))).toEqual(_compactifyPlan(buildPlan(graph, "post")))

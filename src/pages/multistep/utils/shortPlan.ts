@@ -104,16 +104,22 @@ const classes = ["A", "B", "C"] as const
  */
 type PlanStep = PlanGraph["route"][number]["step"]
 
-function writeStep(out: PlanWriter, step: PlanStep) {
-  out.uint(classes.indexOf(step.funcClass) * 3 + step.catalystRank)
-  out.id(step.mainItemHrid)
+function writeStep(out: PlanWriter, step: PlanStep, recipe?: number) {
+  if (recipe != null) {
+    out.uint(recipe)
+  } else {
+    out.uint(classes.indexOf(step.funcClass) * 3 + step.catalystRank)
+    out.id(step.mainItemHrid)
+  }
+  // 增补的强化编号只固定材料顺序，等级和保护选择仍随码传递。
   if (step.enhance) {
     out.uint(step.enhance.enhanceLevel)
     out.uint(step.enhance.protectLevel)
     out.id(step.enhance.protectionHrid)
-  } else {
+  } else if (recipe == null) {
     out.id(step.actionHrid)
   }
+  if (recipe != null) return
   // 自动消耗的茶不生成节点。强化材料中的金币可能在两个引脚之间，保留空位。
   let length = step.inputs.length
   while (length && step.inputs[length - 1].auto) length--
@@ -151,8 +157,7 @@ export function writeRoute(graph: PlanGraph, mode: TaxMode, recipes?: number[], 
   out.uint((mode === "pre" ? 1 : 2) + (counts ? 4 : recipes ? 2 : 0))
   out.uint(graph.route.length)
   for (const [index, { step, consumer, input, output }] of graph.route.entries()) {
-    if (recipes) out.uint(recipes[index])
-    else writeStep(out, step)
+    writeStep(out, step, recipes?.[index])
     out.uint(consumer + 1)
     if (consumer >= 0) {
       out.uint(input)
