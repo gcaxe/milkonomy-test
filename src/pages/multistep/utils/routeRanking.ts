@@ -1,4 +1,4 @@
-import type { Match } from "./routeSearch"
+import type { Match, Step } from "./routeSearch"
 
 export const RESULT_LIMIT = 5000
 
@@ -14,10 +14,28 @@ export function branchProducts(match: Match) {
   })
 }
 
-/** 价格变化、引脚顺序、催化剂档位不影响同组成品的归类。 */
+/** 分组只关心末端产物集合，无需按售价排序。同一个动作在本轮分组内只取一次集合。 */
+function productsKey(match: Match, cache?: Map<Step, string>) {
+  const branches: string[] = []
+  for (let i = 1; i < match.route.length; i++) {
+    const { step, consumer } = match.route[i]
+    if (consumer >= 0) continue
+    let key = cache?.get(step)
+    if (key == null) {
+      const items = new Set<string>()
+      for (const item of step.outputs) {
+        if (item.main && item.count > 0) items.add(item.hrid)
+      }
+      key = JSON.stringify([...items].sort())
+      cache?.set(step, key)
+    }
+    branches.push(key)
+  }
+  return JSON.stringify([match.startItem, match.finalItem, match.route[0].step.enhance?.enhanceLevel, branches.sort()])
+}
+
 export function routeProductsKey(match: Match) {
-  const branches = branchProducts(match).map(items => JSON.stringify(items.sort())).sort()
-  return JSON.stringify([match.startItem, match.finalItem, match.route[0].step.enhance?.enhanceLevel, branches])
+  return productsKey(match)
 }
 
 /** 忽略催化剂的档位，保留每个动作、输入输出引脚、彩虹连线和强化设置。 */
@@ -32,7 +50,7 @@ export function routeShapeKey(match: Match) {
 
 const groupKeys = {
   ends: (row: Match) => JSON.stringify([row.startItem, row.finalItem]),
-  products: routeProductsKey,
+  products: productsKey,
   steps: routeShapeKey
 }
 export type RouteGrouping = "all" | keyof typeof groupKeys
@@ -40,10 +58,11 @@ export type RouteGrouping = "all" | keyof typeof groupKeys
 /** 仅在当前一轮筛选或压缩内去重，各种分组方式独立取前 N 组。 */
 function firstInGroup(group: keyof typeof groupKeys, limit: number) {
   const keyOf = groupKeys[group]
+  const cache = group === "products" ? new Map<Step, string>() : undefined
   const seen = new Set<string>()
   return (row: Match) => {
     if (seen.size >= limit) return false
-    const key = keyOf(row)
+    const key = keyOf(row, cache)
     if (seen.has(key)) return false
     seen.add(key)
     return true

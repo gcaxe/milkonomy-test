@@ -220,6 +220,53 @@ it("同一主干保留不同的税前、税后最优分支，并在资金不足�
   expect(capped.pre.filter(m => m.extra.length)).toHaveLength(1)
 })
 
+it("多根分支恰好达到最低日利润时仍可入榜，利润率下限仍不含等号", async () => {
+  const source = step("x", ["raw"], 5000)
+  source.inputs[0].price = 10000
+  source.outputs.push({ hrid: "y", count: 1, price: 5000, tax: 200, main: true })
+  const main = step("goal", ["x"], 90000)
+  const branch = step("second", ["y"], 81000)
+  source.time = 50e9
+  main.time = 50e9
+  branch.time = 61e9
+  const steps = [source, main, branch]
+  const opts = { ...options, sharedOutputs: true, target: "goal", branchTarget: "second" }
+  // 每 161 秒赚 161000。先算每天次数再乘利润会得到 86399999.99999999。
+  const full = await searchRoutes(steps, opts)
+  expect(full.pre[0].profitPD).toBe(86.4e6)
+  const exact = await searchRoutes(steps, { ...opts, minDaily: 86.4e6 })
+  expect(exact.pre).toEqual(full.pre)
+  expect(exact.post).toHaveLength(0)
+  expect((await searchRoutes(steps, { ...opts, minDaily: 86.4e6 + 1 })).pre).toHaveLength(0)
+  expect((await searchRoutes(steps, { ...opts, profitRateMin: 1610 })).pre).toHaveLength(0)
+
+  // 4% 税后由另一分支恰好达标，不能只靠税前胜出的方案补入税后榜。
+  branch.outputs[0].price = 88125
+  branch.outputs[0].tax = 3525
+  const expensive = step("second", ["y", "ore"], 189125)
+  expensive.inputs[1].price = 100000
+  expensive.time = branch.time
+  const taxed = await searchRoutes([...steps, expensive], { ...opts, minDaily: 86.4e6 })
+  expect(taxed.pre[0].route[2].step).toBe(expensive)
+  expect(taxed.post).toHaveLength(1)
+  expect(taxed.post[0].route[2].step).toBe(branch)
+  expect(taxed.post[0].profitPD).toBe(86.4e6)
+})
+
+it("分支择优排除利润率无效的零成本方案，保留两榜都能执行的分支", async () => {
+  const source = step("x", ["raw"], 30)
+  source.inputs[0].price = 0
+  source.outputs.push({ hrid: "y", count: 1, price: 10, tax: 0.4, main: true })
+  const free = step("second", ["y"], 300)
+  const valid = step("second", ["y", "ore"], 90)
+  const steps = [source, step("goal", ["x"], 100), free, valid]
+  const result = await searchRoutes(steps, { ...options, sharedOutputs: true, target: "goal", branchTarget: "second" })
+  for (const mode of ["pre", "post"] as const) {
+    expect(result[mode]).toHaveLength(1)
+    expect(result[mode][0].route[2].step).toBe(valid)
+  }
+})
+
 it("同一上游既驱动两个末端，又能通过彩虹线补足两端原料，不重复消费", async () => {
   const source = step("x", ["raw"], 30)
   source.outputs.push(
@@ -483,8 +530,13 @@ it("按各末端产物分组区分副产物去向，忽略调价、顺序、平�
   branch.catalystRank = 2
   expect(branchProducts(multi)).toEqual([["secondary", "shared"]])
   expect(routeProductsKey(multi)).toBe(key)
+  const another = { ...branch, outputs: branch.outputs.map(item => ({ ...item })) }
+  another.outputs.push({ ...branch.outputs[1] }, { ...branch.outputs[1], hrid: "empty", count: 0 })
+  const other = { ...multi, route: multi.route.map(n => n.step === branch ? { ...n, step: another } : n) }
+  expect(selectRoutes([multi, other], "products")).toEqual([multi])
   branch.outputs[1].hrid = "another"
   expect(routeProductsKey(multi)).not.toBe(key)
+  expect(selectRoutes([multi, other], "products")).toEqual([multi, other])
 })
 
 it("受限日利润与单做末步分别计算工时，原料缺货会反转满负荷结论", async () => {
@@ -556,6 +608,25 @@ it("多根择优先计入备用项目，避免先按受限利润淘汰高时薪�
     expect(winner.route[2].step).toBe(short)
     expect(winner.combinedProfitPD).toBeCloseTo(winner.limitedProfitPD + (1 - winner.hours / 24) * 1400)
     expect(winner.combinedProfitPD).toBeGreaterThan(idle[mode][0].limitedProfitPD)
+  }
+})
+
+it("有备用项目时不能用满负荷日利润剪掉工时较短的多根路线", async () => {
+  const source = step("x", ["raw"], 10)
+  source.outputs.push({ hrid: "y", count: 1, price: 12, tax: 0.48, main: true })
+  const long = step("long", ["y"], 200)
+  const short = step("short", ["y", "ore"], 50)
+  const steps = [source, step("goal", ["x"], 100), long, short]
+  const opts = { ...options, target: "goal", sharedOutputs: true, materialLimits: { ore: 1 } }
+  const idle = await searchRoutes(steps, opts)
+  const active = await searchRoutes(steps, { ...opts, standbyPD: 3000 })
+  for (const mode of ["pre", "post"] as const) {
+    expect(idle[mode][0].route[2].step).toBe(long)
+    const winner = active[mode][0]
+    expect(winner.route[2].step).toBe(short)
+    expect(winner.hours).toBe(3)
+    expect(winner.profitPD).toBeLessThan(idle[mode][0].profitPD)
+    expect(winner.combinedProfitPD).toBeGreaterThan(idle[mode][0].profitPD)
   }
 })
 
