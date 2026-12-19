@@ -69,6 +69,28 @@ function firstInGroup(group: keyof typeof groupKeys, limit: number) {
   }
 }
 
+/** 同一轮文字筛选中，每个动作只查一次。按动作对象区分同名配方的催化剂和保护材料。 */
+export function routeItemFilter(matches: (hrid: string) => boolean) {
+  const items = new Map<string, boolean>()
+  const steps = new Map<Step, boolean>()
+  function matchItem(hrid: string) {
+    const cached = items.get(hrid)
+    if (cached != null) return cached
+    const found = matches(hrid)
+    items.set(hrid, found)
+    return found
+  }
+  function matchStep({ step }: Match["route"][number]) {
+    const cached = steps.get(step)
+    if (cached != null) return cached
+    const found = step.inputs.some(i => matchItem(i.hrid))
+      || step.outputs.some(o => o.main && o.count > 0 && matchItem(o.hrid))
+    steps.set(step, found)
+    return found
+  }
+  return (row: Match) => row.route.some(matchStep)
+}
+
 /** 输入按本榜日利润降序排列。先筛选再取每组首条，表头排序只改变入选结果的展示顺序。 */
 export function selectRoutes(rows: Match[], group: RouteGrouping, accept?: (row: Match, index: number) => boolean, limit = RESULT_LIMIT) {
   const first = group === "all" ? undefined : firstInGroup(group, limit)
