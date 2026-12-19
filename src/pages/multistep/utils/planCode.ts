@@ -1,10 +1,12 @@
 import type { GraphNode, GraphWire, MultistepPlan, UpupItemRow } from "../types"
+import type { PlanGraph } from "./planGraph"
+import type { TaxMode } from "./routeSearch"
 
 /**
  * 配方码（如炉石卡组码）：配方与「数字+字母」字符串双向映射。
  *  - 有效字符只含 0-9a-zA-Z；
  *  - 以 # 结束，# 之后的内容为玩家自加注释（加载时忽略）；
- *  - 编码 = 紧凑结构 JSON → deflate-raw 压缩 → base62，尽量短小。
+ *  - 新版以 02 开头，使用永久物品和动作编号；仍可读取旧版 deflate-raw + Base62。
  *
  * 紧凑结构：
  *  - h/a：hrid / actionHrid 字符串表（最占体积的重复部分只存一次）；
@@ -58,7 +60,7 @@ export function _fromBase62(code: string): Uint8Array {
 }
 
 /** 紧凑结构 */
-interface CompactPlan {
+export interface CompactPlan {
   h: string[]
   a: string[]
   r: [number, number][]
@@ -66,7 +68,7 @@ interface CompactPlan {
   w: [number, string, number, string][]
 }
 /** [kind(0变量/1函数), 类别, hridIdx, level, count, rowIdx, obtain, sellMode, mainHridIdx, actionHridIdx, catalyst, enhanceLevel, protectLevel, protectionHridIdx, createdByIdx] */
-type CompactNode = [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number]
+export type CompactNode = [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number]
 
 const VAR_KIND = { red: 0, blue: 1, green: 2, rainbow: 3 } as const
 const FUNC_CLASS = { A: 0, B: 1, C: 2 } as const
@@ -177,27 +179,34 @@ export function _hydratePlan(compact: CompactPlan): MultistepPlan {
   return { name: "", rows, nodes, wires, savedAt: Date.now() }
 }
 
-async function deflateRaw(text: string): Promise<Uint8Array> {
-  const stream = new Blob([new TextEncoder().encode(text)]).stream().pipeThrough(new CompressionStream("deflate-raw"))
-  return new Uint8Array(await new Response(stream).arrayBuffer())
-}
-
 async function inflateRaw(bytes: Uint8Array): Promise<string> {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))
   return new TextDecoder().decode(await new Response(stream).arrayBuffer())
 }
 
-/** 生成配方码：紧凑结构 → deflate-raw → base62 → 以 # 结尾（# 后为用户注释位） */
+// 旧编码把整个压缩结果视为非零大整数，不会带前导 0，保留 0 作为版本标记。
+const PREFIX = "02"
+
 export async function encodePlanCode(plan: MultistepPlan): Promise<string> {
-  const compact = _compactifyPlan(plan)
-  const compressed = await deflateRaw(JSON.stringify(compact))
-  return `${_toBase62(compressed)}#`
+  const { writeBlueprint } = await import("./shortPlan")
+  return `${PREFIX}${writeBlueprint(_compactifyPlan(plan))}#`
+}
+
+export async function encodeRouteCode(graph: PlanGraph, mode: TaxMode): Promise<string> {
+  const { writeRoute } = await import("./shortPlan")
+  return `${PREFIX}${writeRoute(graph, mode)}#`
 }
 
 /** 解析配方码：忽略 # 后的注释；返回可交给「读取配方」加载的配方 */
 export async function decodePlanCode(code: string): Promise<MultistepPlan> {
   const body = code.trim().split("#")[0] ?? ""
   if (!body) throw new Error("配方码为空")
+  if (body.startsWith("0")) {
+    if (!body.startsWith(PREFIX)) throw new Error("未知配方码版本")
+    const { readShortPlan } = await import("./shortPlan")
+    const plan = readShortPlan(body.slice(PREFIX.length))
+    return "nodes" in plan ? plan : _hydratePlan(plan)
+  }
   const bytes = _fromBase62(body)
   const text = await inflateRaw(bytes)
   const compact = JSON.parse(text) as CompactPlan

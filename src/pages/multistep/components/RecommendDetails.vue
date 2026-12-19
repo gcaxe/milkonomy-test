@@ -8,7 +8,7 @@ import { getItemDetailOf } from "@/common/apis/game"
 import { getTrans } from "@/locales"
 import { useMultistepRecommendStore } from "@/pinia/stores/multistep"
 import { dailyOutputs } from "../utils/outputs"
-import { encodePlanCode } from "../utils/planCode"
+import { encodeRouteCode } from "../utils/planCode"
 import { evaluateMatch } from "../utils/recommend"
 import { compareProcessing } from "../utils/routeSearch"
 import { planSupplies, purchaseKey, purchaseLimits } from "../utils/supplies"
@@ -32,7 +32,7 @@ const codes = ref<string[]>([])
 const failed = ref(false)
 const labels = ["税前配方码", "税后配方码"]
 
-watch(detail, async ({ plan }, _, onCleanup) => {
+watch(detail, async (_detail, _, onCleanup) => {
   let active = true
   onCleanup(() => {
     active = false
@@ -40,9 +40,7 @@ watch(detail, async ({ plan }, _, onCleanup) => {
   codes.value = []
   failed.value = false
   try {
-    const other = evaluateMatch(props.row, props.mode === "pre" ? "post" : "pre").plan
-    const plans = props.mode === "pre" ? [plan, other] : [other, plan]
-    const values = await Promise.all(plans.map(encodePlanCode))
+    const values = await Promise.all([encodeRouteCode(props.row, "pre"), encodeRouteCode(props.row, "post")])
     if (active) codes.value = values
   } catch {
     if (active) failed.value = true
@@ -175,6 +173,9 @@ async function copyCode(code: string) {
     </div>
     <div v-else-if="!codes.length">
       {{ t('正在生成配方码') }}
+    </div>
+    <div v-else class="overview">
+      <small>{{ t('分享短码后，其他玩家可在蓝图或体检中按自己的装配和行情重算。资金和限购需另填。') }}</small>
     </div>
     <div v-for="(code, i) in codes" :key="i" class="code-row">
       <span>{{ t(labels[i]) }}</span>

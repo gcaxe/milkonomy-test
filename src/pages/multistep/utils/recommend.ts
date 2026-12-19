@@ -1,12 +1,14 @@
-import type { GraphNode, GraphWire, MultistepPlan } from "../types"
 import type { Match, SearchOptions, SearchProgress, Step, TaxMode } from "./routeSearch"
 import { getGameDataApi } from "@/common/apis/game"
 import { SELL_TAX_FACTOR } from "@/common/constants/market"
 import { COIN_HRID } from "@/pinia/stores/game"
 import { balanceAndMutate, multistepPrice } from "./balance"
+import { buildPlan } from "./planGraph"
 import { buildMultistepCalculator, findProducingActionOf, getAlchemyActionOptionsOf, getFuncOutputPins, getProtectionOptionsOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB } from "./recipes"
 import { searchRoutes } from "./routeSearch"
 import { purchaseLimits } from "./supplies"
+
+export { buildPlan } from "./planGraph"
 
 type Action = Pick<Step, "actionHrid" | "funcClass" | "mainItemHrid" | "catalystRank">
 
@@ -138,58 +140,6 @@ export async function collectSingleSteps(options: SearchOptions, signal?: AbortS
 export async function searchChains(options: SearchOptions, onProgress?: (p: SearchProgress) => void, signal?: AbortSignal) {
   const steps = await collectSingleSteps(options, signal)
   return searchRoutes(steps, options, onProgress, signal)
-}
-
-/** 只在展开/复制时生成完整蓝图。所有输出（含平凡掉落与同名副产物）按 pin 序号连线。 */
-export function buildPlan(match: Match, mode: TaxMode): MultistepPlan {
-  const nodes: GraphNode[] = []
-  const wires: GraphWire[] = []
-  const rows: MultistepPlan["rows"] = []
-  const pin = (i: number) => i === 0 ? "main" : String(i)
-  function wire(fromPinId: string, toPinId: string) {
-    wires.push({ id: `w${wires.length}`, fromPinId, toPinId })
-  }
-  function build(index: number) {
-    const { step, consumer, input, output } = match.route[index]
-    const { funcClass, mainItemHrid, actionHrid, catalystRank } = step
-    const id = `f${index}`
-    nodes.push({ id, kind: "func", hrid: "", funcClass, mainItemHrid, actionHrid: step.enhance ? undefined : actionHrid, catalystRank, ...step.enhance, x: 0, y: 0 })
-    step.inputs.forEach(({ hrid, auto }, i) => {
-      if (auto) return
-      if (match.extra.some(e => e.consumer === index && e.input === i)) return
-      const supplier = match.route.findIndex(n => n.consumer === index && n.input === i)
-      if (supplier >= 0) {
-        build(supplier)
-        return
-      }
-      const uid = rows.length + 1
-      rows.push({ uid, hrid, count: 1 })
-      nodes.push({ id: `r${uid}`, kind: "var", varKind: "red", hrid, level: 0, rowUid: uid, createdBy: id, count: 1, obtain: "buy", x: 0, y: 0 })
-      wire(`r${uid}:out:main`, `${id}:in:${pin(i)}`)
-    })
-    step.outputs.forEach(({ hrid }, i) => {
-      const nodeId = `v${index}-${i}`
-      const extra = match.extra.find(e => e.producer === index && e.output === i)
-      const supplies = !!extra || (consumer >= 0 && i === output)
-      nodes.push({
-        id: nodeId,
-        kind: "var",
-        varKind: extra?.rainbow ? "rainbow" : supplies ? "blue" : "green",
-        hrid,
-        level: step.enhance?.enhanceLevel ?? 0,
-        createdBy: supplies ? undefined : id,
-        sellMode: supplies && !extra?.rainbow ? undefined : mode === "pre" || hrid === COIN_HRID ? "keep" : "sell",
-        x: 0,
-        y: 0
-      })
-      wire(`${id}:out:${pin(i)}`, `${nodeId}:in:main`)
-      if (supplies) wire(`${nodeId}:out:main`, `f${extra?.consumer ?? consumer}:in:${pin(extra?.input ?? input)}`)
-    })
-  }
-  match.route.forEach((n, i) => {
-    if (n.consumer < 0) build(i)
-  })
-  return { name: "", nodes, wires, rows, savedAt: Date.now() }
 }
 
 export function evaluateMatch(match: Match, mode: TaxMode) {
