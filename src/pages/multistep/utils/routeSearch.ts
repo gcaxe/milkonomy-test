@@ -741,7 +741,7 @@ function leaderboard(mode: TaxMode, options: SearchOptions, limits: Limits) {
   } }
 }
 
-export async function searchRoutes(steps: Step[], options: SearchOptions, onProgress?: (p: SearchProgress) => void, signal?: AbortSignal) {
+export async function searchRoutes(steps: Step[], options: SearchOptions, onProgress?: (p: SearchProgress) => void, signal?: AbortSignal, thread: "page" | "worker" = "page") {
   signal?.throwIfAborted()
   const indexed = steps.map(step => indexStep(step, options.threshold))
     .filter(s => s.low <= options.maxII)
@@ -804,9 +804,15 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
   const post = leaderboard("post", options, limits)
   const progress = () => ({ searched, pre: pre.count, post: post.count })
   let lastYield = performance.now()
+  const interval = thread === "worker" ? 100 : 16
   function pauseIfDue() {
-    if (performance.now() - lastYield < 16) return
+    if (performance.now() - lastYield < interval) return
     onProgress?.(progress())
+    // 后台线程可由页面直接终止，无需为响应取消而定时挂起。
+    if (thread === "worker") {
+      lastYield = performance.now()
+      return
+    }
     return new Promise<void>(resolve => setTimeout(resolve, 0)).then(() => {
       signal?.throwIfAborted()
       lastYield = performance.now()
