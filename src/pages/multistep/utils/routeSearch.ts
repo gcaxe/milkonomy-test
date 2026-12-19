@@ -91,7 +91,7 @@ export interface Match {
   limitedProfitPD: number
   combinedProfitPD: number
   startPD: number
-  route: RouteNode[]
+  route: Part[]
   startItem: string
   finalItem: string
   finalPin: number
