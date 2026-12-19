@@ -15,8 +15,8 @@ export function branchProducts(match: Match) {
 }
 
 /** 分组只关心末端产物集合，无需按售价排序。同一个动作在本轮分组内只取一次集合。 */
-function productsKey(match: Match, cache?: Map<Step, string>) {
-  const branches: string[] = []
+function productSets(match: Match, cache?: Map<Step, string>, branches: string[] = []) {
+  let count = 0
   for (let i = 1; i < match.route.length; i++) {
     const { step, consumer } = match.route[i]
     if (consumer >= 0) continue
@@ -29,13 +29,14 @@ function productsKey(match: Match, cache?: Map<Step, string>) {
       key = JSON.stringify([...items].sort())
       cache?.set(step, key)
     }
-    branches.push(key)
+    branches[count++] = key
   }
-  return JSON.stringify([match.startItem, match.finalItem, match.route[0].step.enhance?.enhanceLevel, branches.sort()])
+  if (branches.length !== count) branches.length = count
+  return count > 1 ? branches.sort() : branches
 }
 
 export function routeProductsKey(match: Match) {
-  return productsKey(match)
+  return JSON.stringify([match.startItem, match.finalItem, match.route[0].step.enhance?.enhanceLevel, productSets(match)])
 }
 
 /** 忽略催化剂的档位，保留每个动作、输入输出引脚、彩虹连线和强化设置。 */
@@ -48,23 +49,54 @@ export function routeShapeKey(match: Match) {
   ])
 }
 
-const groupKeys = {
-  ends: (row: Match) => JSON.stringify([row.startItem, row.finalItem]),
-  products: productsKey,
-  steps: routeShapeKey
+const groups = ["ends", "products", "steps"] as const
+export type RouteGrouping = "all" | typeof groups[number]
+
+/** 按起点、成品直接查表。普通路线和单个副产物分支可复用产物集合，省去逐行序列化。 */
+function endpointGroups(products: boolean) {
+  const byProducts = new Map<string, Map<string, Set<string>>>()
+  const cache = products ? new Map<Step, string>() : undefined
+  // 只存入不可变的分组键，本轮的临时数组可以逐行复用。
+  const branches: string[] = []
+  return (row: Match) => {
+    let key = ""
+    if (cache) {
+      const level = row.route[0].step.enhance?.enhanceLevel
+      const sets = productSets(row, cache, branches)
+      // 单分支键是物品名数组。强化或多个分支以数字等级或 null 开头，不会和物品名混淆。
+      key = level == null && sets.length <= 1 ? sets[0] ?? "" : JSON.stringify([level, sets])
+    }
+    let starts = byProducts.get(key)
+    if (!starts) {
+      starts = new Map()
+      byProducts.set(key, starts)
+    }
+    let finals = starts.get(row.startItem)
+    if (!finals) {
+      finals = new Set()
+      starts.set(row.startItem, finals)
+    }
+    if (finals.has(row.finalItem)) return false
+    finals.add(row.finalItem)
+    return true
+  }
 }
-export type RouteGrouping = "all" | keyof typeof groupKeys
 
 /** 仅在当前一轮筛选或压缩内去重，各种分组方式独立取前 N 组。 */
-function firstInGroup(group: keyof typeof groupKeys, limit: number) {
-  const keyOf = groupKeys[group]
-  const cache = group === "products" ? new Map<Step, string>() : undefined
+function firstInGroup(group: typeof groups[number], limit: number) {
+  const endpoints = group === "steps" ? undefined : endpointGroups(group === "products")
   const seen = new Set<string>()
+  let count = 0
   return (row: Match) => {
-    if (seen.size >= limit) return false
-    const key = keyOf(row, cache)
-    if (seen.has(key)) return false
-    seen.add(key)
+    if (count >= limit) return false
+    if (endpoints) {
+      if (!endpoints(row)) return false
+    } else {
+      const key = routeShapeKey(row)
+      if (seen.has(key)) return false
+      seen.add(key)
+    }
+    count++
     return true
   }
 }
@@ -109,7 +141,6 @@ export function selectRoutes(rows: Match[], group: RouteGrouping, accept?: (row:
  * 额外留一批写入空间，避免大量不同组时每新增一条都要重排。
  */
 export function createRouteRanking(limit = RESULT_LIMIT) {
-  const groups = Object.keys(groupKeys) as (keyof typeof groupKeys)[]
   const capacity = limit * (groups.length + 2)
   const rows: Match[] = []
   function finish() {
