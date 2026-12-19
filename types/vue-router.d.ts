@@ -8,6 +8,8 @@ type ElementPlusIconsName = keyof typeof ElementPlusIconsVue
 
 declare module "vue-router" {
   interface RouteMeta {
+    /** 同一页面的不同展示模式可指定相同的键复用组件实例，默认按路径区分。 */
+    viewKey?: string
     /**
      * @description 设置该路由在侧边栏和面包屑中展示的名字
      */

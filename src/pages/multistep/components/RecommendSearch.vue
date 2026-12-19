@@ -186,6 +186,8 @@ function cancel() {
 }
 onBeforeUnmount(cancel)
 onDeactivated(cancel)
+// 搜索中仍可通过侧栏或浏览器前进后退切榜。复用表单时也要中止旧任务。
+watch(() => props.mode, cancel, { flush: "sync" })
 watch(key, cancel, { flush: "sync" })
 
 function onFallback() {
@@ -391,7 +393,7 @@ async function start() {
             {{ otherMode === 'pre' ? t('查看税前结果') : t('查看税后结果') }}
           </el-button>
         </div>
-        <details v-if="rejections.length" class="diagnostics" :open="!run.result.stats[mode]">
+        <details v-if="rejections.length" :key="mode" class="diagnostics" :open="!run.result.stats[mode]">
           <summary>{{ t('未入榜原因') }} · {{ (run.result.stats.searched - run.result.stats[mode]).toLocaleString() }}</summary>
           <ul>
             <li v-for="reason in rejections" :key="reason.label">
@@ -406,7 +408,8 @@ async function start() {
         {{ t('多步配方搜索说明') }}
       </details>
     </el-card>
-    <RecommendTable v-if="run && !computing && run.result.stats[mode]" :rows="run.result.candidates[mode]" :branch-target="options.branchTarget" :mode="mode" :primary="primary" :constrained="constrained" :standby-profit="options.standbyPD" />
+    <!-- 两榜共用表单和搜索结果，表格筛选、排序和展开的配方码仅属于当前榜。 -->
+    <RecommendTable v-if="run && !computing && run.result.stats[mode]" :key="mode" :rows="run.result.candidates[mode]" :branch-target="options.branchTarget" :mode="mode" :primary="primary" :constrained="constrained" :standby-profit="options.standbyPD" />
     <ExcludeItemsPanel v-model="f.excludeItems" :disabled="computing" />
   </div>
 </template>
