@@ -289,11 +289,11 @@ export const useGameStore = defineStore("game", {
       this.clearAllCaches()
 
       // 成交量历史快照（update-market workflow 每小时生成；文件不存在时静默跳过）
-      fetch(`${url}data/vol-history.json`)
+      fetch(`${url}data/vol-history.json`, { cache: "no-store" })
         .then(async (res) => {
           if (!res.ok) return
           const hist = await res.json()
-          if (Array.isArray(hist) && hist.length > 0 && this.volHistory.length !== hist.length) {
+          if (Array.isArray(hist) && hist.length > 0 && (!this.volHistory.length || hist[hist.length - 1].ts > this.volHistory[this.volHistory.length - 1].ts)) {
             this.volHistory = hist
           }
         })

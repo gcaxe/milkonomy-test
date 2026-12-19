@@ -1,32 +1,47 @@
 <script lang="ts" setup>
 import type { MultistepPlan } from "../types"
 import type { BalanceResult, BalanceStep } from "../utils/balance"
+import type { SupplyLimits } from "../utils/supplies"
 import ItemIcon from "@@/components/ItemIcon/index.vue"
 import * as Format from "@@/utils/format"
-import { computed, onMounted, ref } from "vue"
+import { computed, nextTick, onActivated, onMounted, ref, watch } from "vue"
 import { getItemDetailOf, getPriceOf } from "@/common/apis/game"
-import { SELL_TAX_FACTOR } from "@/common/constants/market"
+import { usePriceStatus } from "@/common/composables/usePriceStatus"
 import { getTrans } from "@/locales"
+import ActionConfig from "@/pages/dashboard/components/ActionConfig.vue"
+import PriceStatusSelect from "@/pages/dashboard/components/PriceStatusSelect.vue"
 import { COIN_HRID, useGameStore } from "@/pinia/stores/game"
+import { useMultistepRecommendStore } from "@/pinia/stores/multistep"
 import { usePlayerStore } from "@/pinia/stores/player"
+import { usePriceStore } from "@/pinia/stores/price"
 import { balanceAndMutate } from "../utils/balance"
+import { dailyOutputs } from "../utils/outputs"
 import { decodePlanCode } from "../utils/planCode"
 import { loadRecipes } from "../utils/planStore"
+import { planSupplies, withStandby } from "../utils/supplies"
+import RiskPanel from "./RiskPanel.vue"
 
 // 触发 player store 初始化（buffs/装备/等级），配平计算与多步蓝图同源
-void usePlayerStore()
+const player = usePlayerStore()
+const recommendations = useMultistepRecommendStore()
+const prices = usePriceStore()
+const onPriceStatusChange = usePriceStatus("recommend-pre-price-status")
 const gameStore = useGameStore()
 const ready = computed(() => !!gameStore.gameData && !!gameStore.marketData)
 
 const { t } = useI18n()
 const plans = ref<MultistepPlan[]>([])
 const selectedName = ref("")
-const viewMode = ref<"standalone" | "chain">("standalone")
+const viewMode = ref<"standalone" | "chain">("chain")
 const codeInput = ref("")
 const codeLoading = ref(false)
 const result = ref<BalanceResult | null>(null)
 const analyzedPlan = ref<MultistepPlan | null>(null)
 const error = ref("")
+const limits = ref<SupplyLimits>({ quantities: {} })
+function resetLimits(initial?: SupplyLimits) {
+  limits.value = initial ?? { quantities: {} }
+}
 
 function refreshPlans() {
   plans.value = loadRecipes()
@@ -46,6 +61,7 @@ function runCheckup() {
     error.value = t("没有找到已保存的多步配方，请先到「多步利润蓝图」保存一条")
     return
   }
+  resetLimits()
   analyze(plan)
 }
 
@@ -63,6 +79,7 @@ async function loadFromCode() {
   try {
     const plan = await decodePlanCode(codeInput.value)
     plan.name = plan.name || t("配方码导入")
+    resetLimits()
     analyze(plan)
     selectedName.value = ""
   } catch (e: any) {
@@ -78,8 +95,15 @@ function analyze(plan: MultistepPlan) {
   try {
     // 深拷贝，避免体检把用户保存的配方数量改掉
     const clone = JSON.parse(JSON.stringify(plan)) as MultistepPlan
+    const balanced = balanceAndMutate(clone.nodes, clone.wires, clone.rows)
+    if (!balanced.driver || !balanced.totalTime || !Number.isFinite(balanced.dailyProfit)
+      || balanced.steps.length !== clone.nodes.filter(n => n.kind === "func").length) {
+      error.value = t("配方未能完整配平，请检查原料数量与连线")
+      result.value = null
+      return
+    }
     analyzedPlan.value = clone
-    result.value = balanceAndMutate(clone.nodes, clone.wires, clone.rows)
+    result.value = balanced
   } catch (e: any) {
     console.error(e)
     error.value = String(e?.message ?? e)
@@ -87,9 +111,24 @@ function analyze(plan: MultistepPlan) {
   }
 }
 
-onMounted(() => {
+async function openCheckup() {
   refreshPlans()
-})
+  const incoming = recommendations.checkupPlan
+  if (!incoming) return
+  recommendations.checkupPlan = undefined
+  selectedName.value = ""
+  codeInput.value = ""
+  await nextTick()
+  resetLimits(incoming.limits)
+  analyze(incoming.plan)
+}
+onMounted(openCheckup)
+onActivated(openCheckup)
+
+// 等行情和玩家 API 的 watcher 更新价格、buff 后重算，包括从搜索页带入的配方。
+watch(() => [gameStore.marketData?.timestamp, gameStore.buyStatus, gameStore.sellStatus, player.configVersion, prices.activated, ...prices.map], () => {
+  if (ready.value && result.value && analyzedPlan.value) analyze(analyzedPlan.value)
+}, { deep: true, flush: "post" })
 
 function itemName(hrid?: string) {
   if (!hrid) return "—"
@@ -189,8 +228,9 @@ interface LeafRow {
 /** 优先用近 24h 成交量历史（均值 ×24）；历史不足时退回 1h×24。 */
 function volumeInfo(hrid: string, level: number): { day: number | null, source: "history" | "current" | "none", hours: number } {
   const key = `${hrid}@${level}`
+  const now = gameStore.marketData?.timestamp ?? 0
   const entries = (gameStore.volHistory ?? [])
-    .filter(e => e && e.v && typeof e.v[key] === "number" && e.v[key] >= 0)
+    .filter(e => e.ts > now - 86400 && e.ts <= now && e.v?.[key] >= 0)
     .slice(-24)
   if (entries.length >= 3) {
     const sum = entries.reduce((acc, e) => acc + e.v[key], 0)
@@ -203,7 +243,7 @@ function volumeInfo(hrid: string, level: number): { day: number | null, source: 
   return { day: null, source: "none", hours: 0 }
 }
 
-function volumeSourceText(row: LeafRow) {
+function volumeSourceText(row: Pick<LeafRow, "volumeSource" | "volumeHours">) {
   if (row.volumeSource === "history") return t("近{0}h均值", [String(row.volumeHours)])
   if (row.volumeSource === "current") return t("1h×24")
   return "—"
@@ -213,39 +253,45 @@ const leafRows = computed<LeafRow[]>(() => {
   const plan = analyzedPlan.value
   const r = result.value
   if (!plan || !r) return []
-  const batches = batchesPerDay.value
-  const rows: LeafRow[] = []
-  for (const n of plan.nodes) {
-    if (n.kind !== "var" || n.varKind !== "green" || !n.hrid) continue
-    const perBatch = n.count ?? 0
-    if (perBatch <= 0) continue
-    const level = n.level ?? 0
-    const price = getPriceOf(n.hrid, level)
-    const perDay = perBatch * batches
-    const volume = volumeInfo(n.hrid, level)
-    const keep = n.sellMode === "keep"
-    const revenueDay = !keep && price.bid > 0
-      ? perDay * price.bid * (n.hrid === COIN_HRID ? 1 : SELL_TAX_FACTOR)
-      : 0
-    rows.push({
-      hrid: n.hrid,
-      level,
-      name: itemName(n.hrid),
-      keep,
-      perBatch,
-      perDay,
+  return dailyOutputs(plan, r).map((output) => {
+    const { hrid, level, perDay, keep } = output
+    const volume = volumeInfo(hrid, level)
+    return {
+      ...output,
+      name: itemName(hrid),
       volumeDay: volume.day,
       volumeSource: volume.source,
       volumeHours: volume.hours,
-      coverage: keep || volume.day == null ? null : perDay / volume.day,
-      revenueDay
-    })
-  }
-  return rows.sort((a, b) => b.revenueDay - a.revenueDay)
+      coverage: keep || !volume.day ? null : perDay / volume.day
+    }
+  })
 })
 
+const supply = computed(() => planSupplies(result.value?.purchases ?? new Map(), batchesPerDay.value, limits.value))
+const shoppingRows = computed(() => supply.value.items.map((item) => {
+  const market = !item.npc && item.hrid !== COIN_HRID
+  const volume = market ? volumeInfo(item.hrid, item.level) : null
+  return {
+    ...item,
+    volumeDay: volume?.day,
+    volumeSource: volume?.source ?? "none",
+    volumeHours: volume?.hours ?? 0,
+    bottleneck: supply.value.limiting.includes(item.key)
+  }
+}))
+const limitedProfit = computed(() => supply.value.missing ? null : (result.value?.dailyProfit ?? 0) * supply.value.fraction)
+const combinedProfit = computed(() => limitedProfit.value == null ? null : withStandby(limitedProfit.value, supply.value.fraction, (limits.value.standbyM ?? 0) * 1e6))
+
+const priceDrop = ref(5)
+const incomeAtRisk = computed(() => leafRows.value
+  .filter(r => r.hrid !== COIN_HRID)
+  .reduce((sum, row) => sum + row.revenueDay, 0))
+const stressedProfit = computed(() => (result.value?.dailyProfit ?? 0) - incomeAtRisk.value * (priceDrop.value ?? 0) / 100)
+const breakEven = computed(() => incomeAtRisk.value > 0 ? (result.value?.dailyProfit ?? 0) / incomeAtRisk.value : null)
+
 function leafTagType(row: LeafRow) {
-  if (row.keep) return "info"
+  if (row.keep || row.hrid === COIN_HRID) return "info"
+  if (row.volumeDay === 0) return "danger"
   if (row.coverage == null) return "info"
   if (row.coverage >= 1) return "danger"
   if (row.coverage >= 0.3) return "warning"
@@ -253,7 +299,9 @@ function leafTagType(row: LeafRow) {
 }
 
 function leafTagText(row: LeafRow) {
+  if (row.hrid === COIN_HRID) return t("金币免税")
   if (row.keep) return t("保留于背包")
+  if (row.volumeDay === 0) return t("近期零成交")
   if (row.coverage == null) return t("无成交量数据")
   if (row.coverage >= 1) return t("超过估算成交量")
   if (row.coverage >= 0.3) return t("产能偏紧")
@@ -271,6 +319,10 @@ function leafTagText(row: LeafRow) {
     </div>
 
     <el-card class="mb-4">
+      <div class="toolbar mb-4">
+        <ActionConfig />
+        <PriceStatusSelect @change="onPriceStatusChange" />
+      </div>
       <div class="toolbar">
         <el-select v-model="selectedName" class="plan-select" :placeholder="t('选择已保存的多步配方')">
           <el-option v-for="p in plans" :key="p.name" :label="p.name" :value="p.name" />
@@ -303,7 +355,7 @@ function leafTagText(row: LeafRow) {
         :description="t('加载完成后「开始体检」按钮才会可用。')"
       />
       <el-alert
-        v-if="!plans.length"
+        v-if="!plans.length && !result"
         class="mt-3"
         type="info"
         :closable="false"
@@ -322,11 +374,13 @@ function leafTagText(row: LeafRow) {
     </el-card>
 
     <template v-if="result">
+      <h2>{{ analyzedPlan?.name }}</h2>
+      <el-alert v-if="result.noListing" class="mb-4" :closable="false" type="warning" show-icon :title="t('存在无挂单物品，请核对自定义价格和实际成交情况')" />
       <el-row :gutter="12" class="mb-4">
         <el-col :xs="12" :sm="8" :md="6">
           <el-card class="stat-card">
             <div class="stat-label">
-              {{ t('日利润') }}
+              {{ t('满负荷日利润') }}
             </div>
             <div class="stat-value" :class="{ negative: (result.dailyProfit ?? 0) < 0 }">
               {{ money(result.dailyProfit) }}
@@ -404,6 +458,81 @@ function leafTagText(row: LeafRow) {
           </el-card>
         </el-col>
       </el-row>
+
+      <el-card class="mb-4 supplies">
+        <template #header>
+          <div class="card-head">
+            <span>{{ t('备料与可做工时') }}</span>
+            <el-button size="small" plain @click="resetLimits()">
+              {{ t('清除限制') }}
+            </el-button>
+          </div>
+        </template>
+        <div class="toolbar">
+          <label>{{ t('可用资金（M）') }}
+            <el-input-number v-model="limits.capitalM" :min="0" :controls="false" :placeholder="t('留空不限')" />
+          </label>
+          <label>{{ t('备用项目日利润（M）') }}
+            <el-input-number v-model="limits.standbyM" :min="0" :controls="false" placeholder="0" />
+          </label>
+          <span>{{ t('满负荷备料费') }} <strong>{{ supply.missing ? '—' : money(supply.costPD) }}</strong></span>
+          <span v-if="supply.budgetLimited" class="negative">{{ t('资金不足一天') }}</span>
+        </div>
+        <div class="supply-summary toolbar">
+          <span>{{ t('可做工时') }} <strong>{{ supply.missing ? '—' : supply.fraction ? costTime(86400e9 * supply.fraction) : '0h' }}</strong></span>
+          <span>{{ t('受限日利润') }} <strong>{{ money(limitedProfit) }}</strong></span>
+          <span v-if="limits.standbyM">{{ t('含备用项目的日利润') }} <strong>{{ money(combinedProfit) }}</strong></span>
+          <span v-if="supply.missing" class="negative">{{ t('外购原料缺价，请先补全买价') }}</span>
+        </div>
+        <el-table :data="shoppingRows" row-key="key" size="small">
+          <el-table-column :label="t('外购物品')" min-width="160">
+            <template #default="{ row }">
+              <div class="item-cell">
+                <ItemIcon :hrid="row.hrid" :width="20" :height="20" />
+                {{ itemName(row.hrid) }}{{ row.level ? ` +${row.level}` : '' }}{{ row.npc ? ' · NPC' : '' }}
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('满负荷日需求')" min-width="120" align="right">
+            <template #default="{ row }">
+              {{ number(row.perDay, 4) }}
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('成本 / 天')" min-width="110" align="right">
+            <template #default="{ row }">
+              {{ row.missing ? '—' : money(row.costPD) }}
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('估算日成交量')" min-width="160" align="right">
+            <template #default="{ row }">
+              <span :class="{ negative: row.volumeDay != null && row.volumeDay < row.perDay }">{{ number(row.volumeDay) }}</span>
+              <small v-if="row.volumeDay != null"> · {{ volumeSourceText(row) }}</small>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('可购数量')" min-width="150" align="right">
+            <template #default="{ row }">
+              <el-input-number v-if="row.hrid !== COIN_HRID" v-model="limits.quantities[row.key]" size="small" :aria-label="itemName(row.hrid)" :min="0" :controls="false" :placeholder="t('留空不限')" />
+              <span v-else>—</span>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('预计用量')" min-width="135" align="right">
+            <template #default="{ row }">
+              <strong :class="{ negative: row.bottleneck }">{{ supply.missing ? '—' : number(row.perDay * supply.fraction, 4) }}</strong>
+              <el-tag v-if="row.bottleneck" type="warning" size="small">
+                {{ t('限量') }}
+              </el-tag>
+            </template>
+          </el-table-column>
+        </el-table>
+        <p class="footnote">
+          {{ t('只统计外购、茶和金币，背包原料不占采购预算。成交量仅供参考，填写可购数量才会限制工时。') }}
+        </p>
+        <p class="footnote">
+          {{ t('一次备料，当天不回款。剩余时间按备用项目日利润等比例折算，未计切换损耗。') }}
+        </p>
+      </el-card>
+
+      <RiskPanel v-if="analyzedPlan" :plan="analyzedPlan" :result="result" :limits="limits" :batches="batchesPerDay * supply.fraction" />
 
       <el-card class="mb-4">
         <template #header>
@@ -515,7 +644,7 @@ function leafTagText(row: LeafRow) {
             {{ t('链内口径合计') }}：{{ money(chainSum) }}；
             {{ t('实际链日利润') }}：{{ money(result.dailyProfit) }}；
             {{ t('差额') }}：{{ money(chainGap) }}。
-            {{ t('链内口径把中间品按 bid 内部转移、不计税，叶子收入扣 4% 税，外部红节点按 ask；强化节点未拆分。') }}
+            {{ t('中间品内部转移免税，出售时扣税，金币和保留产物免税。差额按实际买卖量结算。') }}
           </template>
         </div>
       </el-card>
@@ -523,12 +652,18 @@ function leafTagText(row: LeafRow) {
       <el-card class="mb-4">
         <template #header>
           <div class="card-head">
-            <span>{{ t('方差分析') }}</span>
+            <span>{{ t('售价压力测试') }}</span>
           </div>
         </template>
-        <div class="todo-placeholder">
-          {{ t('还没做完') }}
+        <div class="toolbar">
+          <span>{{ t('非金币产物估值下跌（%）') }}</span>
+          <el-input-number v-model="priceDrop" :min="0" :max="100" :precision="1" :value-on-clear="5" />
+          <span>{{ t('调整后日利润') }} <strong :class="{ negative: stressedProfit < 0 }">{{ money(stressedProfit) }}</strong></span>
+          <span v-if="breakEven != null && breakEven >= 0">{{ t('保本跌幅') }} {{ percent(breakEven) }}</span>
         </div>
+        <p class="footnote">
+          {{ t('假设原料成本、工时和税率不变，所有非金币产物（含保留）按相同比例降价。') }}
+        </p>
       </el-card>
 
       <el-card class="mb-4">
@@ -560,7 +695,7 @@ function leafTagText(row: LeafRow) {
           </p>
         </template>
         <p v-else class="explain">
-          {{ t('这条链没有满负荷亏损步骤，所有步骤单卖都不亏。') }}
+          {{ t('已拆分的步骤中未发现满负荷亏损。') }}
         </p>
         <p v-if="viewMode === 'chain'" class="explain">
           {{ t('链内口径下，负贡献步骤是成本中心：它创造的价值（叶子+内部转移收入）低于投入（外部+内部转移+隐藏成本）；正贡献步骤是利润中心。') }}
@@ -618,7 +753,7 @@ function leafTagText(row: LeafRow) {
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column :label="t('日收入（估算）')" align="right" min-width="130">
+          <el-table-column :label="t('日收入或保留估值')" align="right" min-width="130">
             <template #default="{ row }">
               {{ money(row.revenueDay) }}
             </template>
@@ -634,7 +769,7 @@ function leafTagText(row: LeafRow) {
         </template>
         <ol class="guide">
           <li>{{ t('「满负荷日利润」是假设这一步单独跑 24 小时；为负不代表整条链亏。') }}</li>
-          <li>{{ t('「折算日贡献」= 满负荷日利润 × 时间占比；链日利润约等于各步折算贡献之和。') }}</li>
+          <li>{{ t('折算日贡献等于满负荷日利润乘以时间占比。整条路线的日利润请看链内口径。') }}</li>
           <li>{{ t('负利润步骤只要时间占比小、产出被下游使用，就可能是成本中心，而不是应该删掉的步骤。') }}</li>
           <li>{{ t('最终叶子看「占成交量」：超过 30% 就要小心，超过 100% 说明理论日利润卖不出去。') }}</li>
           <li>{{ t('日利润是「叶子税后收入 − 外部投入」，没有把中间品库存占用算进分母；要做资金回报率，需要另加中间品占用。') }}</li>
@@ -646,6 +781,16 @@ function leafTagText(row: LeafRow) {
 </template>
 
 <style lang="scss" scoped>
+.supplies .el-input-number {
+  width: 125px;
+}
+.supply-summary {
+  margin: 12px 0;
+  gap: 12px 24px;
+  strong {
+    color: var(--el-color-primary);
+  }
+}
 .checkup-page {
   max-width: 1500px;
 }
@@ -773,14 +918,6 @@ function leafTagText(row: LeafRow) {
 .explain {
   color: var(--el-text-color-regular);
   line-height: 1.9;
-}
-
-.todo-placeholder {
-  padding: 28px 16px;
-  color: var(--el-text-color-secondary);
-  text-align: center;
-  border: 1px dashed var(--el-border-color);
-  border-radius: 8px;
 }
 
 .guide {

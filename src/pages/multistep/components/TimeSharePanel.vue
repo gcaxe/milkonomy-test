@@ -7,6 +7,7 @@ import { getTrans } from "@/locales"
 
 defineProps<{
   steps: BalanceStep[]
+  solo?: Record<string, number | null>
 }>()
 const { t } = useI18n()
 
@@ -34,6 +35,11 @@ function itemName(hrid: string) {
       <el-table-column :label="t('动作')" min-width="150">
         <template #default="{ row }">
           {{ row.actionLabel }}
+        </template>
+      </el-table-column>
+      <el-table-column v-if="solo" :label="t('单做日利润')" align="right" min-width="110">
+        <template #default="{ row }">
+          <span :class="{ loss: (solo[row.funcId] ?? 0) < 0 }">{{ solo[row.funcId] == null ? '—' : Format.money(solo[row.funcId]!) }}</span>
         </template>
       </el-table-column>
       <el-table-column :label="t('处理数量')" align="right" min-width="110">
@@ -74,6 +80,9 @@ function itemName(hrid: string) {
 </template>
 
 <style lang="scss" scoped>
+.loss {
+  color: var(--el-color-danger);
+}
 .title {
   font-weight: 600;
 }
