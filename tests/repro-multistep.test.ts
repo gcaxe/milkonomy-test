@@ -1130,3 +1130,52 @@ it("转化催化剂限购为零时，两榜可改接足量副产物，短码导�
     priceStore.deletePrice({ hrid: target })
   }
 }, 60000)
+
+it("至高催化剂优先供给需求更大的星光碎片分支，两榜限购、成本及短码与蓝图一致", async () => {
+  await boot()
+  const { collectSingleSteps, evaluateMatch } = await import("@/pages/multistep/utils/recommend")
+  const { searchRoutes } = await import("@/pages/multistep/utils/routeSearch")
+  const { planSupplies, purchaseKey } = await import("@/pages/multistep/utils/supplies")
+  const catalyst = "/items/prime_catalyst"
+  const opts = {
+    ...searchDefaults,
+    primary: "alchemy" as const,
+    start: "/items/eye_of_the_watcher",
+    target: "/items/magnifying_glass",
+    branchTarget: "/items/star_fragment",
+    maxPurpleNodes: 3,
+    maxII: 5,
+    sharedOutputs: true,
+    materialLimits: { [catalyst]: 100 },
+    maxPaths: 500
+  }
+  const actions = new Map([
+    [opts.start, [1, 2]],
+    ["/items/goggles", [1]],
+    ["/items/catalyst_of_coinification", [0]],
+    ["/items/crushed_philosophers_stone", [2]]
+  ])
+  const steps = (await collectSingleSteps(opts)).filter(s => s.actionHrid.endsWith("/transmute") && actions.get(s.mainItemHrid)?.includes(s.catalystRank))
+  expect(steps).toHaveLength(5)
+  const result = await searchRoutes(steps, opts)
+  for (const mode of ["pre", "post"] as const) {
+    const row = result[mode].find(r => r.route.length === 5 && r.route[0].step.catalystRank === 2
+      && r.route[3].step.mainItemHrid === "/items/catalyst_of_coinification" && r.route[3].consumer === 1
+      && r.extra.some(e => e.producer === 3 && e.consumer === 4 && e.rainbow))!
+    expect(row).toBeTruthy()
+    const need = (n: number) => row.route[n].actions * row.route[n].step.inputs.find(p => p.hrid === catalyst)!.count
+    const produced = row.route[3].actions * row.route[3].step.outputs.find(p => p.hrid === catalyst)!.count
+    expect(produced).toBeGreaterThan(need(0))
+    expect(produced).toBeLessThan(need(4))
+    await checkRouteCode(row, mode)
+    const { result: balanced } = evaluateMatch(row, mode)
+    const perDay = 86400e9 / balanced.totalTime
+    const key = purchaseKey(catalyst)
+    const supply = planSupplies(balanced.purchases, perDay, { quantities: { [key]: 100 } })
+    expect(supply.limiting).toEqual([key])
+    expect(supply.costPD).toBeCloseTo(row.costPD, 2)
+    expect(24 * supply.fraction).toBeCloseTo(row.hours, 8)
+    const batches = 86400e9 / row.route.reduce((sum, n) => sum + n.actions * n.step.time, 0)
+    expect(row.hours).toBeCloseTo(24 * 100 / ((need(0) + need(4) - produced) * batches), 8)
+  }
+}, 60000)

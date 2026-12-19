@@ -1118,3 +1118,117 @@ it("改接空闲引脚也不能回供上游或超出跨分支深度", async () =
     expect(rows.every(r => longestBranch(r.route, r.extra) <= maxPurpleNodes)).toBe(true)
   }
 })
+
+it("主干与分支都要同一种原料时，按两端合计的净外购量、成本和税择优", async () => {
+  const source = step("x", ["raw"], 10)
+  source.outputs.push(
+    { hrid: "side", count: 1, price: 10, tax: 0.4, main: true },
+    { hrid: "q", count: 4, price: 8, tax: 0.32, main: true }
+  )
+  const root = step("goal", ["x", "q"], 100)
+  const branch = step("branch", ["side", "q"], 100)
+  branch.inputs[1].count = 5
+  const steps = [source, root, branch]
+  const opts = {
+    ...options,
+    target: "goal",
+    start: "raw",
+    branchTarget: "branch",
+    maxPurpleNodes: 2,
+    sharedOutputs: true,
+    startLimit: 4,
+    materialLimits: { side: 0, q: 8 },
+    capital: 120
+  }
+  const result = await searchRoutes(steps, opts)
+  const standby = await searchRoutes(steps, { ...opts, standbyPD: 2000 })
+  for (const mode of ["pre", "post"] as const) {
+    const row = result[mode].find(r => r.extra.length === 2)!
+    // 旧接法主干用 1、剩余卖 3，分支全买 5。改接后主干买 1、分支补 1。
+    expect(row.extra.map(e => [e.output, e.consumer, e.rainbow])).toEqual([[1, 2, false], [2, 2, true]])
+    expect(row.costPD).toBe(30 * 8)
+    expect(row.hours).toBeCloseTo(12)
+    expect(row.limitedProfitPD).toBeCloseTo((200 * (mode === "post" ? 0.96 : 1) - 30) * 4)
+    expect(row.taxPD).toBeCloseTo(8 * 8)
+    expect(row.savedTaxPD).toBeCloseTo((0.4 + 0.4 + 4 * 0.32) * 8)
+    const original = standby[mode].find(r => r.extra.length === 2)!
+    expect(original.extra[1].consumer).toBe(0)
+    expect(original.costPD).toBe(60 * 8)
+    expect(original.hours).toBeCloseTo(4.8)
+  }
+  root.inputs[1].price = -1
+  const missing = await searchRoutes(steps, opts)
+  expect(missing.post[0].extra[1].consumer).toBe(0)
+  expect(missing.post[0].hours).toBeCloseTo(4.8)
+})
+
+it("第二末端有多个同名供给时，零外购仍能选到足量来源且不重复使用驱动产物", async () => {
+  const x = step("x", ["raw"], 10)
+  const y = step("y", ["ore"], 10)
+  x.outputs.push(
+    { hrid: "side", count: 1, price: 12, tax: 0.48, main: true },
+    { hrid: "q", count: 1, price: 8, tax: 0.32, main: true }
+  )
+  y.outputs.push({ ...x.outputs[2], count: 5 })
+  const branch = step("branch", ["side", "q"], 100)
+  branch.inputs[1].count = 4
+  const steps = [x, y, step("goal", ["x", "y"], 100), branch]
+  const opts = {
+    ...options,
+    target: "goal",
+    start: "raw",
+    branchTarget: "branch",
+    maxPurpleNodes: 2,
+    sharedOutputs: true,
+    materialLimits: { side: 0, q: 0 }
+  }
+  const result = await searchRoutes(steps, opts)
+  for (const mode of ["pre", "post"] as const) {
+    const row = result[mode].find(r => r.route[2]?.step === y && r.extra[0].output === 1 && r.extra[0].producer === 1)!
+    expect(row).toBeTruthy()
+    expect(row.extra.map(e => [e.producer, e.input, e.rainbow])).toEqual([[1, 0, false], [2, 1, true]])
+    expect(row.costPD).toBe(120)
+    expect(row.profitPD).toBeCloseTo((216 * (mode === "post" ? 0.96 : 1) - 20) * 6)
+    expect(row.hours).toBe(24)
+  }
+  const capped = await searchRoutes(steps, { ...opts, maxPaths: 1 })
+  expect(capped.stats.searched).toBe(1)
+  expect(capped.truncated).toBe(true)
+})
+
+it("改接一个分支输入仍保留主干和分支的其他共用供料，税前税后可分别选回原接法", async () => {
+  const source = step("x", ["raw"], 10)
+  source.outputs.push(
+    { hrid: "side", count: 1, price: 10, tax: 0.4, main: true },
+    { hrid: "q", count: 4, price: 10.2, tax: 0.408, main: true },
+    { hrid: "mainOnly", count: 1, price: 7, tax: 0.28, main: true },
+    { hrid: "extra", count: 2, price: 7, tax: 0.28, main: true }
+  )
+  const root = step("goal", ["x", "q", "mainOnly"], 100)
+  const branch = step("branch", ["side", "q", "extra"], 100)
+  branch.inputs[1].count = 5
+  branch.inputs[2].count = 2
+  const opts = {
+    ...options,
+    start: "raw",
+    target: "goal",
+    branchTarget: "branch",
+    sharedOutputs: true,
+    maxPurpleNodes: 2,
+    startLimit: 4,
+    materialLimits: { side: 0, mainOnly: 0, extra: 0 }
+  }
+  const steps = [source, root, branch]
+  const { pre, post } = await searchRoutes(steps, opts)
+  expect(pre[0].extra.find(e => e.output === 2)?.consumer).toBe(0)
+  expect(pre[0].limitedProfitPD).toBeCloseTo((200 + 3 * 10.2 - 60) * 4)
+  expect(post[0].extra.map(e => [e.output, e.consumer])).toEqual([[1, 2], [3, 0], [2, 2], [4, 2]])
+  expect(post[0].limitedProfitPD).toBeCloseTo((200 * 0.96 - 30) * 4)
+  const limited = await searchRoutes(steps, { ...opts, materialLimits: { ...opts.materialLimits, q: 8 } })
+  for (const row of [limited.pre[0], limited.post[0]]) {
+    expect(row.hours).toBeCloseTo(12)
+    expect(row.costPD).toBeCloseTo(30 * 8)
+    expect(row.savedTaxPD).toBeCloseTo((0.4 + 0.4 + 4 * 0.408 + 3 * 0.28) * 8)
+    expect(new Set(row.extra.map(e => e.output)).size).toBe(4)
+  }
+})

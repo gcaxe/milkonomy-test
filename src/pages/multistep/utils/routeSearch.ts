@@ -485,8 +485,12 @@ function increaseTransfers(base: Candidate, extra: ExtraLink[], limit: number, o
     }
     if (chosen >= 0) slots.splice(chosen, 1)
   }
-  if (!changed) return
-  // 从未共用时的收支重算，不能再扣一次旧连线已抵消的采购、售价和税。
+  if (changed) return recalculateTransfers(base, changed)
+}
+
+// 从未共用时的收支重算，不能再扣一次旧连线已抵消的采购、售价和税。
+function recalculateTransfers(base: Candidate, changed: ExtraLink[]): Candidate {
+  const { parts } = base
   let { totals, savedTax } = base
   for (let i = base.extra.length; i < changed.length; i++) {
     const edge = changed[i]
@@ -571,6 +575,17 @@ function branchRanking(options: SearchOptions, limits: Limits) {
   let preFloor = -Infinity
   let postFloor = -Infinity
   function consider(totals: Totals, demand: number[], parent: Candidate, entry: Consumer, actions: number, slot: Slot, savedTax: number, links?: ExtraLink[]) {
+    // 普通与改接方案都从仅接好分支蓝线的收支出发，再抵扣该方案自己的彩虹线。
+    if (links) {
+      for (const link of links) {
+        const from = parent.parts[link.producer]
+        const item = from.step.outputs[link.output]
+        const other = entry.step.inputs[link.input]
+        const quantity = Math.min(from.actions * item.count, other.count * actions)
+        totals = applyTransfer(totals, item, other, quantity)
+        savedTax += item.tax * quantity
+      }
+    }
     if (totals.missing) return
     // 此处是已完成的分支。普通与共用方案单独检查，不能用普通方案的亏损剪掉共用方案。
     const before = totals.revenue - totals.cost
@@ -634,6 +649,60 @@ function addBranchStep(t: Totals, entry: Consumer, actions: number, product: Ste
   }
 }
 
+/**
+ * 分支蓝线已固定。只尝试补足第二末端尚需外购的输入，保留其他输入的供给。
+ * 若借用主干的彩虹线，要先扣除主干改回外购的数量。新线都指向末端，不会加深原图。
+ */
+function improveBranchSupply(base: Candidate, parent: Candidate, entry: Consumer, actions: number, driver: Slot, links?: ExtraLink[]) {
+  const { parts } = parent
+  let retained = parent.extra
+  let revised = links
+  for (const { index: input, item, slots } of entry.otherInputs) {
+    if (!slots.length) continue
+    const need = item.count * actions
+    const current = revised?.find(e => e.input === input)
+    let best = 0
+    if (current) {
+      const source = parts[current.producer]
+      best = source.actions * source.step.outputs[current.output].count
+      if (quantityDifference(need, best) <= 0) continue
+    }
+    let chosen: Slot | undefined
+    let release: ExtraLink | undefined
+    for (const slot of slots) {
+      if (slot.producer === driver.producer && slot.output === driver.output) continue
+      if (revised?.some(e => e.producer === slot.producer && e.output === slot.output)) continue
+      const from = parts[slot.producer]
+      const supply = from.actions * from.step.outputs[slot.output].count
+      if (item.price < 0 && quantityDifference(supply, need) < 0) continue
+      let gain = Math.min(need, supply)
+      const used = retained.find(e => e.producer === slot.producer && e.output === slot.output)
+      if (used) {
+        const dest = parts[used.consumer]
+        const original = dest.step.inputs[used.input]
+        if (!used.rainbow || original.price < 0) continue
+        gain -= Math.min(supply, dest.actions * original.count)
+      }
+      if (quantityDifference(gain, best) <= 0) continue
+      chosen = slot
+      release = used
+      best = gain
+      if (best === need) break
+    }
+    if (!chosen) continue
+    if (release) retained = retained.filter(e => e !== release)
+    // 原接法可能已入榜。只在确实改接时复制连线，按输入顺序保留稳定的配方结构。
+    if (!revised || revised === links) revised = links?.slice() ?? []
+    const edge = { ...chosen, consumer: parts.length, input, rainbow: true }
+    if (current) revised[revised.indexOf(current)] = edge
+    else revised.push(edge)
+  }
+  if (!revised || revised === links) return
+  if (revised.length !== links?.length) revised.sort((a, b) => a.input - b.input)
+  const main = retained === parent.extra ? parent : retained.length ? recalculateTransfers(base, retained) : base
+  return { main, links: revised }
+}
+
 /** 第二个末端按两榜各自选优，使用同样的资金、货量、主修占比与利润率限制。 */
 function bestBranches(base: Candidate, shared: SharedCandidate | undefined, branches: ReturnType<typeof indexBranches>, options: SearchOptions): Candidate[] {
   const { parts, totals } = base
@@ -685,6 +754,7 @@ function bestBranches(base: Candidate, shared: SharedCandidate | undefined, bran
     const variants = shared && sharedSupplies.some(({ parent }) => parent.extra.some(e => e.producer === producer && e.output === output))
       ? supplies(shareMaterials(base, options.maxPurpleNodes, driver))
       : sharedSupplies
+    const onlyBase = variants[0] === plainSupply
     const minOrder = deduplicate && source.consumer === 0 ? order.get(parts[0].step)! : 0
     for (const entry of targets) {
       if (entry.order < minOrder || used[entry.order]) continue
@@ -699,32 +769,44 @@ function bestBranches(base: Candidate, shared: SharedCandidate | undefined, bran
       plain.consider(next, plainSupply.demand, base, entry, actions, driver, base.savedTax + taxSaved)
       // 新末端没有下游，接入它不会成环，也不会超过供给者原有的最长路径。
       // 原主干优先使用副产物，只需按引脚顺序查找剩余供给，不必为每个候选重建整张图。
+      if (onlyBase && (available.length === 1 || !otherInputs.some(i => i.slots.length))) continue
       for (const { parent, demand } of variants) {
-        if (parent.totals.missing || (parent === base && !otherInputs.length)) continue
-        let amounts = parent === base ? next : addBranchStep(parent.totals, entry, actions, product, qty)
-        let saved = parent.savedTax + taxSaved
+        if (parent.totals.missing) continue
         let links: ExtraLink[] | undefined
+        let competing = false
         for (const { index: j, item: other, slots } of otherInputs) {
           if (!slots.length) continue
           const need = other.count * actions
           for (const slot of slots) {
             if (slot.producer === producer && slot.output === output) continue
-            if (parent.extra.some(e => e.producer === slot.producer && e.output === slot.output)
-              || links?.some(e => e.producer === slot.producer && e.output === slot.output)) {
-              continue
-            }
             const from = parts[slot.producer]
             const item = from.step.outputs[slot.output]
             const quantity = Math.min(from.actions * item.count, need)
+            const usedBy = parent.extra.find(e => e.producer === slot.producer && e.output === slot.output)
+            if (usedBy) {
+              const dest = parts[usedBy.consumer]
+              if (quantity > dest.actions * dest.step.inputs[usedBy.input].count) competing = true
+              continue
+            }
+            if (links?.some(e => e.producer === slot.producer && e.output === slot.output)) continue
             if (other.price < 0 && quantityDifference(quantity, need) < 0) continue
-            amounts = applyTransfer(amounts, item, other, quantity)
+            if (slots.length > 1 && quantity < need) competing = true
             links ??= []
             links.push({ ...slot, consumer: parts.length, input: j, rainbow: true })
-            saved += item.tax * quantity
             break
           }
         }
-        if (links || parent !== base) combined.consider(amounts, demand, parent, entry, actions, driver, saved, links)
+        if (!links && parent === base) continue
+        const amounts = parent === base ? next : addBranchStep(parent.totals, entry, actions, product, qty)
+        combined.consider(amounts, demand, parent, entry, actions, driver, parent.savedTax + taxSaved, links)
+        // 只在供料有竞争时多比较一种接法。主干让出供给后，原来被抵消的外购量也要恢复。
+        if (!competing) continue
+        const changed = improveBranchSupply(base, parent, entry, actions, driver, links)
+        if (!changed) continue
+        const { main } = changed
+        const external = main === parent ? demand : main === base ? plainSupply.demand : withDemand(main).demand
+        const adjusted = main === parent ? amounts : addBranchStep(main.totals, entry, actions, product, qty)
+        combined.consider(adjusted, external, main, entry, actions, driver, main.savedTax + taxSaved, changed.links)
       }
     }
   }
