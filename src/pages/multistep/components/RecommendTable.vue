@@ -3,7 +3,7 @@ import type { RouteGrouping } from "../utils/routeRanking"
 import type { Match, TaxMode } from "../utils/routeSearch"
 import ItemIcon from "@@/components/ItemIcon/index.vue"
 import * as Format from "@@/utils/format"
-import { computed, ref, shallowReactive, watch } from "vue"
+import { computed, onDeactivated, ref, shallowReactive, shallowRef, watch } from "vue"
 import { getItemDetailOf } from "@/common/apis/game"
 import { itemSearchText } from "@/common/utils/pinyin"
 import { getTrans } from "@/locales"
@@ -18,7 +18,16 @@ const pageSize = 20
 const query = ref("")
 const grouping = ref<RouteGrouping>("all")
 const minDepth = ref(2)
-const depths = computed(() => props.rows.map(row => longestBranch(row.route, row.extra)))
+// 主干深度在搜索时已经算好。若每条额外连线都指向更浅的一步，最长路径不变。
+function routeDepth({ route, extra }: Match) {
+  for (const { producer, consumer } of extra) {
+    if (route[producer].depth <= route[consumer].depth) return longestBranch(route, extra)
+  }
+  let max = 0
+  for (const node of route) max = Math.max(max, node.depth)
+  return max
+}
+const depths = computed(() => props.rows.map(routeDepth))
 const maxDepth = computed(() => Math.max(2, ...depths.value))
 const branchesOnly = ref(false)
 const sharedOnly = ref(false)
@@ -94,11 +103,17 @@ function itemName(hrid: string) {
 const selected = computed(() => {
   const q = query.value.trim().toLowerCase()
   const matches = q ? routeItemFilter(hrid => itemSearchText(hrid, itemName(hrid)).includes(q)) : undefined
+  const min = minDepth.value
+  const lengths = depths.value
+  const standby = beatsStandby.value && props.standbyProfit
+  const better = betterOnly.value
+  const branches = branchesOnly.value
+  const sharing = sharedOnly.value
   return selectRoutes(props.rows, grouping.value, (row, index) => {
-    if (depths.value[index] < minDepth.value) return false
-    if (beatsStandby.value && props.standbyProfit && row.combinedProfitPD <= props.standbyProfit) return false
-    if (betterOnly.value && (row.advantagePD ?? 0) <= 0) return false
-    if ((branchesOnly.value && !branched(row)) || (sharedOnly.value && !shared(row))) return false
+    if (lengths[index] < min) return false
+    if (standby && row.combinedProfitPD <= standby) return false
+    if (better && (row.advantagePD ?? 0) <= 0) return false
+    if ((branches && !branched(row)) || (sharing && !shared(row))) return false
     return !matches || matches(row)
   })
 })
@@ -127,6 +142,38 @@ const pagedRows = computed<Match[]>((previous) => {
   return rows
 })
 
+// 所有分支共用一个提示框，只在查看时翻译完整产物列表。
+const tip = shallowRef<{ target: HTMLElement, products: string[] }>()
+// 横向滚动也会触发静止鼠标的 pointerenter。只响应指针移动、聚焦和点按。
+function showTip(event: Event, products: string[]) {
+  const target = event.currentTarget as HTMLElement
+  if (target !== tip.value?.target) tip.value = { target, products }
+}
+function hideTip(event: Event) {
+  if (event.currentTarget === tip.value?.target) dismissTip()
+}
+function dismissTip() {
+  tip.value = undefined
+}
+watch(pagedRows, dismissTip)
+onDeactivated(dismissTip)
+watch(tip, (current, _, cleanup) => {
+  if (!current) return
+  const { target } = current
+  function outside(event: PointerEvent) {
+    if (!target.contains(event.target as Node)) dismissTip()
+  }
+  function escape(event: KeyboardEvent) {
+    if (event.key === "Escape") dismissTip()
+  }
+  document.addEventListener("pointerdown", outside)
+  document.addEventListener("keydown", escape)
+  cleanup(() => {
+    document.removeEventListener("pointerdown", outside)
+    document.removeEventListener("keydown", escape)
+  })
+})
+
 // 展开状态只属于当前页。即使不同路线有相同的起点和产物，也不能串用配方码。
 const expanded = shallowReactive(new Set<number>())
 watch(pagedRows, () => expanded.clear())
@@ -142,9 +189,11 @@ function toggleDetails(index: number) {
       <el-input v-model="query" clearable :placeholder="t('筛选原料或成品，支持拼音')" style="width: 240px" />
       <label v-if="maxDepth > 2" class="depth-filter">
         {{ t('最长分支至少') }}
-        <el-select v-model="minDepth" size="small" :aria-label="t('最长分支至少')" style="width: 95px">
-          <el-option v-for="n in maxDepth - 1" :key="n" :value="n + 1" :label="t('{0} 步', [n + 1])" />
-        </el-select>
+        <select v-model="minDepth" :aria-label="t('最长分支至少')">
+          <option v-for="n in maxDepth - 1" :key="n" :value="n + 1">
+            {{ t('{0} 步', [n + 1]) }}
+          </option>
+        </select>
       </label>
       <el-checkbox v-model="betterOnly">
         {{ t('只看优于单做末步') }}
@@ -171,7 +220,7 @@ function toggleDetails(index: number) {
         {{ t('清除表格筛选') }}
       </el-button>
     </div>
-    <div v-show="sorted.length" class="route-scroll">
+    <div v-show="sorted.length" class="route-scroll" @scroll="dismissTip">
       <table class="route-table" :aria-label="t('多步配方搜索')">
         <thead>
           <tr>
@@ -226,15 +275,23 @@ function toggleDetails(index: number) {
                 </div>
                 <template v-if="branched(row)">
                   <div v-for="(products, branch) in branchProducts(row)" :key="branch" class="branch-products">
-                    <el-tooltip v-if="products.length > 1" :content="products.map(itemName).join(' · ')">
-                      <span tabindex="0">{{ t('分支') }} · {{ itemName(branchTarget && products.includes(branchTarget) ? branchTarget : products[0]) }} +{{ products.length - 1 }}</span>
-                    </el-tooltip>
+                    <button
+                      v-if="products.length > 1"
+                      type="button"
+                      @pointermove="$event.pointerType !== 'touch' && showTip($event, products)"
+                      @pointerleave="$event.pointerType !== 'touch' && hideTip($event)"
+                      @focus="showTip($event, products)"
+                      @blur="hideTip"
+                      @click="showTip($event, products)"
+                    >
+                      {{ t('分支') }} · {{ itemName(branchTarget && products.includes(branchTarget) ? branchTarget : products[0]) }} +{{ products.length - 1 }}
+                    </button>
                     <span v-else-if="products.length">{{ t('分支') }} · {{ itemName(products[0]) }}</span>
                   </div>
                 </template>
               </td>
               <td>
-                <div>{{ row.route.length }} / {{ longestBranch(row.route, row.extra) }}</div>
+                <div>{{ row.route.length }} / {{ routeDepth(row) }}</div>
                 <el-tag v-if="branched(row)" size="small" disable-transitions>
                   {{ t('多根') }}
                 </el-tag>
@@ -259,6 +316,13 @@ function toggleDetails(index: number) {
       <el-pagination v-model:current-page="page" background layout="total, prev, pager, next" :pager-count="5" :page-size="pageSize" :total="sorted.length" />
     </div>
   </el-card>
+  <el-tooltip
+    virtual-triggering
+    :visible="!!tip"
+    :virtual-ref="tip?.target"
+    :content="tip?.products.map(itemName).join(' · ')"
+    :popper-style="{ maxWidth: 'min(360px, calc(100vw - 32px))', overflowWrap: 'anywhere' }"
+  />
 </template>
 
 <style lang="scss" scoped>
@@ -385,6 +449,17 @@ function toggleDetails(index: number) {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.depth-filter select {
+  width: 95px;
+  height: 24px;
+  border: 1px solid var(--el-border-color);
+  border-radius: var(--el-border-radius-base);
+  color: var(--el-text-color-regular);
+  background-color: var(--el-fill-color-blank);
+  padding: 0 6px;
+  font-size: 12px;
+  cursor: pointer;
 }
 .tools {
   flex-wrap: wrap;

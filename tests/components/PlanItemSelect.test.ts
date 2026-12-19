@@ -9,7 +9,7 @@ it("物品下拉框只在展开时加载完整列表，收起后清空拼音查�
     { hrid: "/items/moonstone", label: "月亮石" }
   ]
   const ElSelectV2 = defineComponent({
-    props: { options: Array, filterMethod: Function },
+    props: { options: Array, filterMethod: Function, props: Object },
     emits: ["visible-change", "update:modelValue"],
     setup(props, { emit }) {
       return () => h("button", {
@@ -26,7 +26,11 @@ it("物品下拉框只在展开时加载完整列表，收起后清空拼音查�
   })
   const shown = () => JSON.parse(wrapper.get("button").text())
   expect(shown()).toEqual([options[0]])
+  const mapping = () => wrapper.getComponent(ElSelectV2).props("props")
+  const original = mapping()
+  expect(original).toEqual({ value: "hrid" })
   await wrapper.get("button").trigger("focus")
+  expect(mapping()).toBe(original)
   expect(shown()).toEqual(options)
   await wrapper.get("button").trigger("input")
   expect(shown()).toEqual([options[1]])
@@ -35,6 +39,7 @@ it("物品下拉框只在展开时加载完整列表，收起后清空拼音查�
   await wrapper.get("button").trigger("blur")
   await wrapper.setProps({ modelValue: options[1].hrid })
   expect(shown()).toEqual([options[1]])
+  expect(mapping()).toBe(original)
   await wrapper.get("button").trigger("focus")
   expect(shown()).toEqual(options)
   wrapper.unmount()

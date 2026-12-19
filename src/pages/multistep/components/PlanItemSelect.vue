@@ -6,6 +6,8 @@ import { itemSearchText } from "@/common/utils/pinyin"
 
 const props = defineProps<{ options: ItemOption[], modelValue?: string }>()
 const emit = defineEmits<{ (e: "update:modelValue", value: string): void }>()
+// 禁用状态变化时保持字段映射不变，避免每个选择器重新过滤和测量下拉框。
+const optionProps = { value: "hrid" }
 const open = ref(false)
 const query = ref("")
 
@@ -38,7 +40,7 @@ function filter(value: string) {
   <el-select-v2
     :model-value="modelValue"
     :options="options"
-    :props="{ value: 'hrid' }"
+    :props="optionProps"
     :persistent="false"
     filterable
     :filter-method="filter"
