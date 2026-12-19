@@ -13,8 +13,9 @@ export function usePriceStatus(key: string, defaultValue?: { buyStatus?: PriceSt
     useGameStoreOutside().sellStatus = priceStatus.value.sellStatus
   })
 
-  // 离开页面时重置
-  onBeforeRouteLeave(() => {
+  // 同一页面切换展示模式时不会重新挂载，保留当前报价，离开页面时才重置。
+  onBeforeRouteLeave((to, from) => {
+    if (from.meta.viewKey && from.meta.viewKey === to.meta.viewKey) return
     useGameStoreOutside().resetPriceStatus()
   })
 

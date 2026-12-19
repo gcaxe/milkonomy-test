@@ -2,6 +2,7 @@ import type { RouteRecordRaw } from "vue-router"
 import locale from "@/locales"
 
 const Layouts = () => import("@/layouts/index.vue")
+const RecommendSearch = () => import("@/pages/multistep/components/RecommendSearch.vue")
 const { t } = locale.global
 
 /**
@@ -83,18 +84,22 @@ export const publicRoutes: RouteRecordRaw[] = [
       },
       {
         path: "/recommend-pre",
-        component: () => import("@/pages/multistep/recommend-pre/index.vue"),
+        component: RecommendSearch,
+        props: { mode: "pre" },
         name: "RecommendPre",
         meta: {
+          viewKey: "multistep-recommend",
           title: t("税前多步配方推荐"),
           affix: false
         }
       },
       {
         path: "/recommend-post",
-        component: () => import("@/pages/multistep/recommend-post/index.vue"),
+        component: RecommendSearch,
+        props: { mode: "post" },
         name: "RecommendPost",
         meta: {
+          viewKey: "multistep-recommend",
           title: t("税后多步配方推荐"),
           affix: false
         }
