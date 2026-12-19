@@ -1,6 +1,8 @@
 import type { Match, Step } from "@/pages/multistep/utils/routeSearch"
 import { mount } from "@vue/test-utils"
+import { ElTooltip } from "element-plus"
 import { expect, it, vi } from "vitest"
+import { nextTick } from "vue"
 import i18n from "@/locales"
 import RecommendTable from "@/pages/multistep/components/RecommendTable.vue"
 
@@ -114,5 +116,87 @@ it("本页不变时保留多行详情，换页或筛选改变路线后不串用�
   expect(wrapper.get(".expand-button").attributes("aria-expanded")).toBe("false")
   await wrapper.get(".expand-button").trigger("click")
   expect(details()).toEqual(["15"])
+  wrapper.unmount()
+})
+
+function multiRoot(id: number) {
+  const row = match(id)
+  const end = row.route[0]
+  const byproduct = { hrid: `side-${id}`, count: 1, price: 50, tax: 2, main: true }
+  row.route[1].step.outputs.push({ ...byproduct, hrid: "branch-input" })
+  row.route.push({
+    ...end,
+    step: {
+      ...end.step,
+      actionHrid: "branch",
+      inputs: [{ hrid: "branch-input", count: 1, price: 50 }],
+      outputs: [...end.step.outputs, byproduct]
+    }
+  })
+  row.extra.push({ producer: 1, consumer: 2, output: 1, input: 0, rainbow: false })
+  return row
+}
+
+it("分支共用一个提示框，悬停、键盘和点按切换时只显示对应的产物，翻页不残留", async () => {
+  const wrapper = table()
+  await wrapper.setProps({ rows: Array.from({ length: 21 }, (_, i) => multiRoot(i + 1)), branchTarget: "side-1" })
+  const tips = wrapper.findAllComponents(ElTooltip).filter(tip => tip.props("virtualTriggering"))
+  expect(tips).toHaveLength(1)
+  const tip = tips[0]
+  const [first, second] = wrapper.findAll(".branch-products button")
+  expect(first.text()).toContain("side-1 +1")
+  expect(tip.props("visible")).toBe(false)
+  await first.trigger("pointermove", { pointerType: "mouse" })
+  expect(tip.props("visible")).toBe(true)
+  expect(tip.props("virtualRef")).toBe(first.element)
+  expect(tip.props("content")).toBe("end · side-1")
+  await first.trigger("pointerleave", { pointerType: "mouse" })
+  expect(tip.props("visible")).toBe(false)
+  await second.trigger("focus")
+  expect(tip.props("virtualRef")).toBe(second.element)
+  expect(tip.props("content")).toBe("end · side-2")
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))
+  await nextTick()
+  expect(tip.props("visible")).toBe(false)
+  // 触屏点击会额外合成 mouseleave，提示应等点到外部才关闭。
+  await first.trigger("pointermove", { pointerType: "touch" })
+  expect(tip.props("visible")).toBe(false)
+  await first.trigger("click")
+  await first.trigger("mouseleave")
+  expect(tip.props("visible")).toBe(true)
+  document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }))
+  await nextTick()
+  // 触屏滚动将分支移到静止鼠标下方时不应重新弹出。
+  await second.trigger("pointerenter", { pointerType: "mouse" })
+  expect(tip.props("visible")).toBe(false)
+  await first.trigger("click")
+  await wrapper.get(".btn-next").trigger("click")
+  expect(tip.props("visible")).toBe(false)
+  await wrapper.get(".branch-products button").trigger("click")
+  expect(tip.props("content")).toBe("end · side-21")
+  await wrapper.get(".route-scroll").trigger("scroll")
+  expect(tip.props("visible")).toBe(false)
+  wrapper.unmount()
+})
+
+it("最长分支筛选保留多根路线，跨分支同深节点共用原料时按整图路径计算", async () => {
+  const wrapper = table()
+  const shared = multiRoot(2)
+  // 第一条加工链的副产物供给第二条链的原料加工，两个深度为 2 的节点首尾相接。
+  shared.route[1].step.outputs.push({ hrid: "raw", count: 1, price: 10, tax: 0.4, main: true })
+  shared.route[1].step.inputs = [{ hrid: "ore", count: 1, price: 10 }]
+  shared.startItem = "ore"
+  shared.route[2].step.inputs.push({ hrid: "mid-4", count: 1, price: 100 })
+  shared.route.push({ ...match(4).route[1], consumer: 2, input: 1 })
+  shared.extra.push({ producer: 1, consumer: 3, output: 2, input: 0, rainbow: true })
+  await wrapper.setProps({ rows: [multiRoot(1), shared, match(3)] })
+  const lengths = () => wrapper.findAll(".route-row").map(row => row.get("td:nth-child(4) div").text())
+  expect(lengths()).toEqual(["3 / 2", "4 / 3", "2 / 2"])
+  const filter = wrapper.get("select[aria-label='最长分支至少']")
+  await filter.setValue("3")
+  expect(lengths()).toEqual(["4 / 3"])
+  await wrapper.get(".tools input").setValue("mid-3")
+  await wrapper.get(".empty-filter button").trigger("click")
+  expect(lengths()).toEqual(["3 / 2", "4 / 3", "2 / 2"])
   wrapper.unmount()
 })
