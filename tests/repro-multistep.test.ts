@@ -1215,3 +1215,61 @@ it("至高催化剂优先供给需求更大的星光碎片分支，两榜限购�
     expect(row.hours).toBeCloseTo(24 * 100 / ((need(0) + need(4) - produced) * batches), 8)
   }
 }, 60000)
+
+it("观察者之眼的放大镜与星光碎片双末端交换转化催化剂，限购工时和蓝图配平一致", async () => {
+  await boot()
+  const { collectSingleSteps, evaluateMatch } = await import("@/pages/multistep/utils/recommend")
+  const { searchRoutes } = await import("@/pages/multistep/utils/routeSearch")
+  const { planSupplies, purchaseKey } = await import("@/pages/multistep/utils/supplies")
+  const catalyst = "/items/catalyst_of_transmutation"
+  const opts = {
+    ...searchDefaults,
+    primary: "alchemy" as const,
+    secondary: "crafting" as const,
+    start: "/items/eye_of_the_watcher",
+    target: "/items/magnifying_glass",
+    branchTarget: "/items/star_fragment",
+    threshold: 70e6,
+    maxPurpleNodes: 5,
+    maxII: 5,
+    sharedOutputs: true,
+    materialLimits: { [catalyst]: 1000 },
+    maxPaths: 1000
+  }
+  const all = await collectSingleSteps(opts)
+  const steps = [
+    ["eye_of_the_watcher", "transmute", 2],
+    ["goggles", "transmute", 1],
+    ["catalyst_of_coinification", "transmute", 0],
+    ["eye_of_the_watcher", "transmute", 1],
+    ["catalyst_of_transmutation", "catalyst_of_transmutation", 0],
+    ["catalyst_of_decomposition", "transmute", 0],
+    ["catalyst_of_transmutation", "decompose", 0],
+    ["crushed_philosophers_stone", "transmute", 1]
+  ].map(([item, action, rank]) => all.find(s => s.mainItemHrid === `/items/${item}` && s.actionHrid.endsWith(`/${action}`) && s.catalystRank === rank)!)
+  const result = await searchRoutes(steps, opts)
+  for (const mode of ["pre", "post"] as const) {
+    const row = result[mode].find(r => r.route.length === steps.length && r.route.every((n, i) => n.step === steps[i])
+      && r.route[5].consumer === 2 && r.route[6].consumer === 4 && r.extra[0]?.producer === 3
+      && r.extra.some(e => e.rainbow && e.producer === 5 && e.consumer === 3))!
+    expect(row).toBeTruthy()
+    expect(row.extra.some(e => e.rainbow && e.producer === 2 && e.consumer === 7)).toBe(true)
+    const need = (i: number) => row.route[i].actions * steps[i].inputs.find(p => p.hrid === catalyst)!.count
+    const supply = (i: number) => row.route[i].actions * steps[i].outputs.find(p => p.hrid === catalyst)!.count
+    expect(supply(5)).toBeLessThan(need(3))
+    expect(supply(5)).toBeGreaterThan(need(7))
+    expect(supply(2)).toBeLessThan(need(7))
+    await checkRouteCode(row, mode)
+    const { result: balanced } = evaluateMatch(row, mode)
+    const key = purchaseKey(catalyst)
+    const perDay = 86400e9 / balanced.totalTime
+    const purchases = planSupplies(balanced.purchases, perDay, { quantities: { [key]: 1000 } })
+    // 分解转化催化剂的原料也要恢复外购，不能再抵扣一次。
+    const batches = 86400e9 / row.route.reduce((sum, n) => sum + n.actions * n.step.time, 0)
+    const daily = (need(3) + need(6) + need(7) - supply(2) - supply(5)) * batches
+    expect(purchases.items.find(i => i.key === key)!.perDay).toBeCloseTo(daily, 6)
+    expect(purchases.costPD).toBeCloseTo(row.costPD, 2)
+    expect(row.hours).toBeCloseTo(24 * 1000 / daily, 8)
+    expect(row.hours).toBeCloseTo(24 * purchases.fraction, 8)
+  }
+}, 60000)

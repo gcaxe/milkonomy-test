@@ -1232,3 +1232,89 @@ it("改接一个分支输入仍保留主干和分支的其他共用供料，税�
     expect(new Set(row.extra.map(e => e.output)).size).toBe(4)
   }
 })
+
+function competingSupplies() {
+  const large = step("x", ["raw"], 10)
+  const small = step("y", ["ore"], 10)
+  large.outputs.push(
+    { hrid: "side", count: 1, price: 10, tax: 0.4, main: true },
+    { hrid: "q", count: 5, price: 8, tax: 0.32, main: true }
+  )
+  small.outputs.push({ ...large.outputs[2], count: 2 })
+  const main = step("goal", ["x", "y", "q"], 100)
+  const branch = step("branch", ["side", "q"], 100)
+  main.inputs[2].count = 2
+  branch.inputs[1].count = 4
+  const opts: SearchOptions = {
+    ...options,
+    start: "raw",
+    target: "goal",
+    branchTarget: "branch",
+    sharedOutputs: true,
+    maxPurpleNodes: 2,
+    materialLimits: { side: 0 }
+  }
+  return { large, small, main, branch, opts }
+}
+
+it("多根图交换已占用的同名供料，避免一边有余货另一边还要外购", async () => {
+  const { large, small, main, branch, opts } = competingSupplies()
+  const result = await searchRoutes([large, small, main, branch], {
+    ...opts,
+    materialLimits: { q: 0, side: 0 },
+    minDaily: 500,
+    capital: 60
+  })
+  for (const mode of ["pre", "post"] as const) {
+    const row = result[mode].find(r => r.route.length === 4 && r.route[2].step === small && r.route[2].input === 1)!
+    expect(row).toBeTruthy()
+    expect(row.extra.map(e => [e.producer, e.output, e.consumer, e.input, e.rainbow])).toEqual([
+      [1, 1, 3, 0, false],
+      [2, 1, 0, 2, true],
+      [1, 2, 3, 1, true]
+    ])
+    expect(row.costPD).toBe(120)
+    expect(row.taxPD).toBeCloseTo(8.32 * 6)
+    expect(row.savedTaxPD).toBeCloseTo((3 * 0.4 + 6 * 0.32) * 6)
+    expect(row.hours).toBe(12)
+    expect(row.limitedProfitPD).toBeCloseTo((208 * (mode === "post" ? 0.96 : 1) - 20) * 3)
+  }
+})
+
+it.each(["缺货", "备用收益高"])("主干原料%s时保留原供料方案", async (reason) => {
+  const { large, small, main, branch, opts } = competingSupplies()
+  if (reason === "缺货") {
+    main.inputs[2].price = -1
+    small.outputs[1].count = 1
+  } else {
+    opts.materialLimits = { side: 0, q: 1 }
+    opts.standbyPD = 3000
+  }
+  const result = await searchRoutes([large, small, main, branch], opts)
+  for (const mode of ["pre", "post"] as const) {
+    const row = result[mode].find(r => r.route.length === 4 && r.route[2].input === 1 && r.extra.length === 3)!
+    expect(row.extra.map(e => [e.producer, e.consumer])).toEqual([[1, 3], [1, 0], [2, 3]])
+    expect(row.costPD).toBe(reason === "缺货" ? 300 : 240)
+    expect(row.hours).toBe(reason === "缺货" ? 24 : 2)
+  }
+})
+
+it.each(["回路", "超长分支"])("互换供料会形成%s时，保留合法的跨分支接法", async (reason) => {
+  const { large, small, branch, opts } = competingSupplies()
+  const mid = step("m", ["x", "q"], 10)
+  mid.inputs[1].count = 2
+  const cycle = reason === "回路"
+  const main = step("goal", cycle ? ["y"] : ["m", "y"], 100)
+  // y 给 m 供料会形成 m → y → m，或使 sub → y → m → goal 超过三步。
+  small.inputs[0].hrid = cycle ? "m" : "sub"
+  const steps = [large, small, main, branch, mid]
+  if (!cycle) steps.push(step("sub", ["ore"], 10))
+  opts.maxPurpleNodes = cycle ? 4 : 3
+  const result = await searchRoutes(steps, opts)
+  for (const mode of ["pre", "post"] as const) {
+    const row = result[mode].find(r => r.route.length === steps.length && r.extra.length === 3 && r.extra[0].input === 0)!
+    expect(longestBranch(row.route, row.extra)).toBe(opts.maxPurpleNodes)
+    const transfers = row.extra.filter(e => e.rainbow).map(e => [row.route[e.producer].step, row.route[e.consumer].step])
+    expect(transfers).toEqual([[large, mid], [small, branch]])
+  }
+})
