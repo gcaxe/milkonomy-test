@@ -1,5 +1,8 @@
 import type { PurchaseLimits } from "./supplies"
+import { createRouteRanking, RESULT_LIMIT } from "./routeRanking"
 import { coverage, purchaseLimits, withStandby } from "./supplies"
+
+export { branchProducts, RESULT_LIMIT, routeProductsKey, routeShapeKey } from "./routeRanking"
 
 export const craftSkills = ["cheesesmithing", "crafting", "tailoring"] as const
 export const searchSkills = [...craftSkills, "cooking", "brewing", "alchemy"] as const
@@ -102,8 +105,6 @@ export interface Match {
 export type TaxMode = "pre" | "post"
 
 const DAY = 86400 * 1e9
-// 只保留两榜各自日利润最高的路线，避免大范围搜索时把全部蓝图留在内存。
-export const RESULT_LIMIT = 5000
 const ATTEMPTS_PER_TURN = 16
 // 按游标轮次分配，不是硬性路线配额。深搜一次还能产生多个副产物分支，频率过高会挤掉短配方。
 const LONG_SEARCH_INTERVAL = 32
@@ -602,16 +603,9 @@ function directEstimate(step: Step, mode: TaxMode, options: SearchOptions, limit
 }
 
 function leaderboard(mode: TaxMode, options: SearchOptions, limits: Limits) {
-  const rows: Match[] = []
+  const ranking = createRouteRanking()
   const directByStep = new Map<Step, DirectEstimate | null>()
-  let floor = -Infinity
   let count = 0
-  function trim() {
-    rows.sort((a, b) => b.combinedProfitPD - a.combinedProfitPD)
-    if (rows.length > RESULT_LIMIT) rows.length = RESULT_LIMIT
-    if (rows.length === RESULT_LIMIT) floor = rows[RESULT_LIMIT - 1].combinedProfitPD
-    return rows
-  }
   function add({ parts, totals, extra, savedTax }: Candidate, finalPin: number) {
     const profit = totals.revenue - totals.cost - (mode === "post" ? totals.tax : 0)
     const profitRate = totals.cost > 0 ? profit / totals.cost : 0
@@ -639,7 +633,6 @@ function leaderboard(mode: TaxMode, options: SearchOptions, limits: Limits) {
     const combinedProfitPD = withStandby(limitedProfitPD, fraction, options.standbyPD)
     if (!(fraction > 0 && combinedProfitPD >= options.minDaily)) return
     count++
-    if (combinedProfitPD <= floor) return
     const root = parts[0].step
     let direct = directByStep.get(root)
     if (direct === undefined) {
@@ -647,7 +640,7 @@ function leaderboard(mode: TaxMode, options: SearchOptions, limits: Limits) {
       directByStep.set(root, direct)
     }
     const difference = direct == null ? null : combinedProfitPD - direct.combinedProfitPD
-    rows.push({
+    ranking.add({
       direct,
       advantagePD: difference != null && Math.abs(difference) < 1e-6 ? 0 : difference,
       hours: 24 * fraction,
@@ -668,9 +661,8 @@ function leaderboard(mode: TaxMode, options: SearchOptions, limits: Limits) {
       taxPD: Math.max(0, totals.tax * DAY / totals.time),
       costPD
     })
-    if (rows.length >= RESULT_LIMIT * 2) trim()
   }
-  return { add, trim, get count() {
+  return { add, ranking, get count() {
     return count
   } }
 }
@@ -737,6 +729,14 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
   const post = leaderboard("post", options, limits)
   const progress = () => ({ searched, pre: pre.count, post: post.count })
   let lastYield = performance.now()
+  function pauseIfDue() {
+    if (performance.now() - lastYield < 16) return
+    onProgress?.(progress())
+    return new Promise<void>(resolve => setTimeout(resolve, 0)).then(() => {
+      signal?.throwIfAborted()
+      lastYield = performance.now()
+    })
+  }
   // 在同一组里轮换末端动作。连续尝试失败也交还控制权，避免单个难搜的起点阻塞整轮搜索。
   const activeRoots = roots.filter(({ root }) => !options.start || (minLow[options.maxPurpleNodes - 1].get(root.step.inputs[0].hrid) ?? Infinity) <= options.maxII - root.low)
   function* roundRobin(sizes: number[]) {
@@ -761,12 +761,10 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
   let shortDone = false
   let longDone = false
   for (let turn = 1; !shortDone || !longDone; turn++) {
-    if (performance.now() - lastYield >= 16) {
-      onProgress?.(progress())
-      await new Promise(resolve => setTimeout(resolve, 0))
-      signal?.throwIfAborted()
-      lastYield = performance.now()
-    }
+    const pause = pauseIfDue()
+    if (pause) await pause
+    if (pre.ranking.full) await pre.ranking.compact(pauseIfDue)
+    if (post.ranking.full) await post.ranking.compact(pauseIfDue)
     const useLong = shortDone || (!longDone && turn % LONG_SEARCH_INTERVAL === 0)
     const route = (useLong ? long : short).next()
     if (route.done) {
@@ -800,36 +798,15 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
   function finish(truncated: boolean) {
     signal?.throwIfAborted()
     onProgress?.(progress())
-    return { stats: progress(), truncated, pre: pre.trim(), post: post.trim() }
-  }
-}
-
-/** 其余末端按主要产物的预期销售额排序。保留同一末端的全部主要产物，不含平凡掉落。 */
-export function branchProducts(match: Match) {
-  return match.route.filter((node, i) => i > 0 && node.consumer < 0).map(({ step }) => {
-    const values = new Map<string, number>()
-    for (const item of step.outputs) {
-      if (!item.main || !(item.count > 0)) continue
-      values.set(item.hrid, (values.get(item.hrid) ?? 0) + item.price * item.count)
+    const candidates = { pre: pre.ranking.finish(), post: post.ranking.finish() }
+    return {
+      stats: progress(),
+      truncated,
+      candidates,
+      pre: candidates.pre.slice(0, RESULT_LIMIT),
+      post: candidates.post.slice(0, RESULT_LIMIT)
     }
-    return [...values.keys()].sort((a, b) => values.get(b)! - values.get(a)!)
-  })
-}
-
-/** 价格变化、引脚顺序、催化剂档位不影响同组成品的归类。 */
-export function routeProductsKey(match: Match) {
-  const branches = branchProducts(match).map(items => JSON.stringify(items.sort())).sort()
-  return JSON.stringify([match.startItem, match.finalItem, match.route[0].step.enhance?.enhanceLevel, branches])
-}
-
-/** 忽略催化剂的档位，保留每个动作、输入输出引脚、彩虹连线和强化设置。 */
-export function routeShapeKey(match: Match) {
-  return JSON.stringify([
-    match.finalPin,
-    match.route.map(({ step, consumer, input, output }) =>
-      [step.mainItemHrid, step.actionHrid, step.enhance, consumer, input, output]),
-    match.extra.map(e => [e.producer, e.output, e.consumer, e.input, e.rainbow])
-  ])
+  }
 }
 
 /** 展开时按原始动作次数还原每条边的日流量，避免用蓝图中取整后的显示值计算。 */

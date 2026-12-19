@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import type { RouteGrouping } from "../utils/routeRanking"
 import type { Match, TaxMode } from "../utils/routeSearch"
 import ItemIcon from "@@/components/ItemIcon/index.vue"
 import * as Format from "@@/utils/format"
@@ -6,7 +7,8 @@ import { computed, ref, watch } from "vue"
 import { getItemDetailOf } from "@/common/apis/game"
 import { itemSearchText } from "@/common/utils/pinyin"
 import { getTrans } from "@/locales"
-import { branchProducts, longestBranch, routeProductsKey, routeShapeKey } from "../utils/routeSearch"
+import { branchProducts, selectRoutes } from "../utils/routeRanking"
+import { longestBranch } from "../utils/routeSearch"
 import RecommendDetails from "./RecommendDetails.vue"
 
 const props = defineProps<{ rows: Match[], mode: TaxMode, primary?: string, constrained: boolean, standbyProfit?: number }>()
@@ -14,7 +16,7 @@ const { t } = useI18n()
 const page = ref(1)
 const pageSize = 20
 const query = ref("")
-const grouping = ref("all")
+const grouping = ref<RouteGrouping>("all")
 const minDepth = ref(2)
 const depths = computed(() => props.rows.map(row => longestBranch(row.route, row.extra)))
 const maxDepth = computed(() => Math.max(2, ...depths.value))
@@ -54,7 +56,7 @@ function itemName(hrid: string) {
   return getTrans(getItemDetailOf(hrid)?.name ?? "")
 }
 
-const filtered = computed(() => {
+const selected = computed(() => {
   const q = query.value.trim().toLowerCase()
   const names = new Map<string, string>()
   function matches(hrid: string) {
@@ -64,8 +66,7 @@ const filtered = computed(() => {
     }
     return names.get(hrid)!.includes(q)
   }
-  const seen = new Set<string>()
-  const rows = props.rows.filter((row, index) => {
+  return selectRoutes(props.rows, grouping.value, (row, index) => {
     if (depths.value[index] < minDepth.value) return false
     if (beatsStandby.value && props.standbyProfit && row.combinedProfitPD <= props.standbyProfit) return false
     if (betterOnly.value && (row.advantagePD ?? 0) <= 0) return false
@@ -74,14 +75,11 @@ const filtered = computed(() => {
       || n.step.outputs.some(o => o.main && o.count > 0 && matches(o.hrid)))) {
       return false
     }
-    if (grouping.value === "all") return true
-    const pair = grouping.value === "steps"
-      ? routeShapeKey(row)
-      : grouping.value === "products" ? routeProductsKey(row) : `${row.startItem}>${row.finalItem}`
-    if (seen.has(pair)) return false
-    seen.add(pair)
     return true
   })
+})
+const sorted = computed(() => {
+  const rows = selected.value.slice()
   // Element Plus 内置排序只会重排传入的当前页，必须先排序后分页。
   const { prop, order } = sort.value
   if (order) {
@@ -95,10 +93,10 @@ const filtered = computed(() => {
   }
   return rows
 })
-watch(filtered, () => {
+watch(sorted, () => {
   page.value = 1
 })
-const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const pagedRows = computed(() => sorted.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 </script>
 
 <template>
@@ -128,7 +126,7 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
           {{ t(label) }}
         </el-radio-button>
       </el-radio-group>
-      <span v-if="grouping !== 'all'" class="group-note">{{ t('每组只保留日利润最高的路线') }}</span>
+      <span v-if="grouping !== 'all'" class="group-note">{{ t('显示 {0} 组，每组取日利润最高的路线', [selected.length.toLocaleString()]) }}</span>
     </div>
     <el-table
       :data="pagedRows"
@@ -210,8 +208,8 @@ const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSiz
         </template>
       </el-table-column>
     </el-table>
-    <div v-if="filtered.length" class="pager-wrapper">
-      <el-pagination v-model:current-page="page" background layout="total, prev, pager, next" :pager-count="5" :page-size="pageSize" :total="filtered.length" />
+    <div v-if="sorted.length" class="pager-wrapper">
+      <el-pagination v-model:current-page="page" background layout="total, prev, pager, next" :pager-count="5" :page-size="pageSize" :total="sorted.length" />
     </div>
   </el-card>
 </template>

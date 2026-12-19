@@ -1,5 +1,6 @@
 import type { SearchOptions, Step } from "@/pages/multistep/utils/routeSearch"
 import { expect, it } from "vitest"
+import { createRouteRanking, selectRoutes } from "@/pages/multistep/utils/routeRanking"
 import { branchProducts, compareProcessing, internalTransfers, longestBranch, routeProductsKey, routeShapeKey, searchRoutes } from "@/pages/multistep/utils/routeSearch"
 
 const options: SearchOptions = {
@@ -638,5 +639,98 @@ it("短组合超出预算时仍可命中含亏损中间步的四步配方，并�
   for (const limit of [{ maxPurpleNodes: 3 }, { maxII: 0 }]) {
     const restricted = await searchRoutes(steps, { ...opts, ...limit })
     expect(restricted.post.some(m => m.startItem === "raw")).toBe(false)
+  }
+})
+
+it("同组高收益配方占满前五千条时，其他起点仍有机会在分组榜显示", async () => {
+  const popular = Array.from({ length: 5100 }, () => step("mid", ["common"], 50))
+  const rare = step("mid", ["rare"], 20)
+  rare.actionHrid = "alternate"
+  rare.inputs[0].price = 30
+  const results = await searchRoutes([...popular, rare, step("end", ["mid"], 100)], {
+    ...options,
+    target: "end",
+    maxPurpleNodes: 2,
+    maxPaths: 6000
+  })
+  for (const mode of ["pre", "post"] as const) {
+    expect(results.stats[mode]).toBe(5101)
+    expect(results[mode]).toHaveLength(5000)
+    expect(results[mode].every(row => row.startItem === "common")).toBe(true)
+    const candidates = results.candidates[mode]
+    expect(selectRoutes(candidates, "all").length).toBe(5000)
+    for (const group of ["steps", "ends", "products"] as const) {
+      const winners = selectRoutes(candidates, group)
+      expect(winners.map(m => m.startItem)).toEqual(["common", "rare"])
+      expect(winners[0].route[1].step).toBe(popular[0])
+      expect(winners[1].profitPD).toBeCloseTo((mode === "pre" ? 70 : 66) * 12)
+    }
+    expect(selectRoutes(candidates, "all", m => m.startItem === "rare")).toHaveLength(1)
+  }
+})
+
+it("反复压缩后各榜与完整排序再分组一致，保留后来的高收益分支和首次出现的并列路线", async () => {
+  const source = step("mid", ["raw"], 30)
+  source.outputs.push({ hrid: "byproduct", count: 1, price: 20, tax: 0.8, main: true })
+  const { post } = await searchRoutes([source, step("goal", ["mid"], 100), step("branch", ["byproduct"], 60)], {
+    ...options,
+    target: "goal",
+    sharedOutputs: true
+  })
+  const base = post.find(row => row.extra.some(link => !link.rainbow))!
+  const limit = 7
+  const ranking = createRouteRanking(limit)
+  const rows = Array.from({ length: 300 }, (_, i) => {
+    const product = step(`branch${i % 5}`, ["byproduct"], 60)
+    const route = base.route.map((n, j) => j === 2 ? { ...n, step: product } : n)
+    // 每组都有多个不同日收益，满负荷排名与含备用收益的排名相反。
+    const combinedProfitPD = i % 11
+    return { ...base, startItem: `raw${i % 3}`, route, combinedProfitPD, profitPD: 100 - combinedProfitPD }
+  })
+  let compactions = 0
+  for (const row of rows) {
+    ranking.add(row)
+    if (ranking.full) {
+      await ranking.compact(() => undefined)
+      compactions++
+    }
+  }
+  expect(compactions).toBeGreaterThan(1)
+  const retained = ranking.finish()
+  expect(retained.length).toBeLessThanOrEqual(limit * 5)
+  const ordered = rows.slice().sort((a, b) => b.combinedProfitPD - a.combinedProfitPD)
+  for (const group of ["all", "steps", "ends", "products"] as const) {
+    const expected = selectRoutes(ordered, group, undefined, limit)
+    const actual = selectRoutes(retained, group, undefined, limit)
+    expect(actual).toHaveLength(expected.length)
+    actual.forEach((row, index) => expect(row).toBe(expected[index]))
+  }
+  expect(selectRoutes(retained, "products", undefined, limit)).toHaveLength(limit)
+  expect(selectRoutes(retained, "ends", undefined, limit)).toHaveLength(3)
+  expect(selectRoutes(retained, "steps", undefined, limit)).toHaveLength(5)
+  const subset = selectRoutes(ordered, "ends", m => m.combinedProfitPD < 10)
+  expect(subset.map(m => m.combinedProfitPD)).toEqual([9, 9, 9])
+})
+
+it("同一起点和成品在两榜独立选优，考虑税额、预算、备用项目及表格筛选", async () => {
+  const expensive = step("mid", ["raw"], 10)
+  expensive.inputs[0].price = 108
+  expensive.outputs.push({ hrid: "extra", count: 1, main: true, price: 100, tax: 4 })
+  const cheap = step("mid", ["raw"], 10)
+  const steps = [step("goal", ["mid"], 100), expensive, cheap]
+  const opts = { ...options, target: "goal", maxII: 2 }
+  const normal = await searchRoutes(steps, opts)
+  const capped = await searchRoutes(steps, { ...opts, capital: 120, standbyPD: 480 })
+  expect(selectRoutes(normal.candidates.pre, "ends")[0].route[1].step).toBe(expensive)
+  expect(selectRoutes(normal.candidates.post, "ends")[0].route[1].step).toBe(cheap)
+  for (const mode of ["pre", "post"] as const) {
+    const rows = capped.candidates[mode]
+    const winner = selectRoutes(rows, "ends")[0]
+    expect(winner.route[1].step).toBe(cheap)
+    expect(winner.hours).toBe(24)
+    const filtered = selectRoutes(rows, "ends", row => row.hours < 24)
+    expect(filtered).toHaveLength(1)
+    expect(filtered[0].route[1].step).toBe(expensive)
+    expect(filtered[0].combinedProfitPD).toBeGreaterThan(filtered[0].limitedProfitPD)
   }
 })

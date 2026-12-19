@@ -339,14 +339,15 @@ async function start() {
       <el-progress v-if="computing" class="mt-3" :percentage="Math.floor(progress.searched / options.maxPaths * 100)" :show-text="false" />
       <div v-else-if="run" class="hint mt-2">
         <span v-if="run.result.truncated">{{ t('已到搜索上限，可能还有未搜索的路线。') }}</span>
-        <span v-if="run.result.stats[mode] > RESULT_LIMIT">{{ t('按日利润保留前 {0} 条。', [RESULT_LIMIT]) }}</span>
+        <span v-if="run.result.stats[mode] > RESULT_LIMIT">{{ t('全部路线和各分组分别按日利润取前 {0} 名。', [RESULT_LIMIT.toLocaleString()]) }}</span>
+        <span v-if="run.result.stats[mode] > run.result.candidates[mode].length">{{ t('候选较多，表格筛选仅覆盖保留的 {0} 条路线。', [run.result.candidates[mode].length.toLocaleString()]) }}</span>
       </div>
       <details class="help">
         <summary>{{ t('使用说明') }}</summary>
         {{ t('多步配方搜索说明') }}
       </details>
     </el-card>
-    <RecommendTable v-if="run && !computing" :rows="run.result[mode]" :mode="mode" :primary="primary" :constrained="constrained" :standby-profit="options.standbyPD" />
+    <RecommendTable v-if="run && !computing" :rows="run.result.candidates[mode]" :mode="mode" :primary="primary" :constrained="constrained" :standby-profit="options.standbyPD" />
     <ExcludeItemsPanel v-model="f.excludeItems" :disabled="computing" />
   </div>
 </template>
