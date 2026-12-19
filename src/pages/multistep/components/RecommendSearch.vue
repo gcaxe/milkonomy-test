@@ -65,6 +65,7 @@ const progress = ref<SearchProgress>({ searched: 0, pre: 0, post: 0 })
 const elapsed = ref(0)
 const query = ref("")
 const materialQuery = ref("")
+const branchQuery = ref("")
 const products = computed(() => {
   const items = getTradableItemOptions()
   const coin = game.gameData?.itemDetailMap["/items/coin"]
@@ -78,6 +79,10 @@ const products = computed(() => {
 const materials = computed(() => products.value.filter(p => p.search.includes(materialQuery.value)))
 function filterMaterials(value: string) {
   materialQuery.value = value.toLowerCase().trim()
+}
+const branchTargets = computed(() => products.value.filter(p => p.search.includes(branchQuery.value)))
+function filterBranchTargets(value: string) {
+  branchQuery.value = value.toLowerCase().trim()
 }
 const targets = computed(() => products.value.filter((p) => {
   if (!p.search.includes(query.value)) return false
@@ -132,6 +137,7 @@ const options = computed(() => ({
   minPrimaryShare: f.specialty === "two" ? f.minShare / 100 : 0,
   enhance: enhancing.value ? { enhanceLevel: f.enhanceLevel, protectLevel: f.protectLevel } : undefined,
   target: f.target || "",
+  branchTarget: !enhancing.value && f.sharedOutputs ? f.branchTarget || "" : undefined,
   excludeEquipment: !enhancing.value && f.excludeEquipment,
   excludeCharms: f.excludeCharms,
   excludeItems: f.excludeItems.filter(hrid => hrid && hrid !== f.start)
@@ -259,6 +265,9 @@ async function start() {
         <el-form-item :label="t('目标产物')">
           <el-select-v2 v-model="f.target" :options="targets" clearable filterable :filter-method="filterTargets" :placeholder="t('不限，可输入名称或拼音')" @visible-change="filterTargets('')" />
         </el-form-item>
+        <el-form-item v-if="!enhancing && f.sharedOutputs" :label="t('分支目标产物')">
+          <el-select-v2 v-model="f.branchTarget" :options="branchTargets" clearable filterable :filter-method="filterBranchTargets" :placeholder="t('不限，可输入名称或拼音')" @visible-change="filterBranchTargets('')" />
+        </el-form-item>
         <el-form-item :label="t('最低日利润（M）')">
           <el-input-number v-model="f.minDailyM" :min="0" :controls="false" />
         </el-form-item>
@@ -333,6 +342,9 @@ async function start() {
         </span>
         <span v-else-if="store.run" class="hint">{{ t('条件或行情已变化，请重新计算') }}</span>
       </div>
+      <div v-if="options.branchTarget" class="hint mt-2">
+        {{ t('只搜索多根路线。分支目标须由第二个末端动作产出，不含平凡掉落。') }}
+      </div>
       <div v-if="f.start && f.excludeItems.includes(f.start)" class="hint mt-2">
         {{ t('指定的起始物品本轮允许使用，已保存的排除清单不变。') }}
       </div>
@@ -347,7 +359,7 @@ async function start() {
         {{ t('多步配方搜索说明') }}
       </details>
     </el-card>
-    <RecommendTable v-if="run && !computing" :rows="run.result.candidates[mode]" :mode="mode" :primary="primary" :constrained="constrained" :standby-profit="options.standbyPD" />
+    <RecommendTable v-if="run && !computing" :rows="run.result.candidates[mode]" :branch-target="options.branchTarget" :mode="mode" :primary="primary" :constrained="constrained" :standby-profit="options.standbyPD" />
     <ExcludeItemsPanel v-model="f.excludeItems" :disabled="computing" />
   </div>
 </template>

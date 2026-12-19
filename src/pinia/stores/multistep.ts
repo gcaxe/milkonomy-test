@@ -45,6 +45,7 @@ export const useMultistepRecommendStore = defineStore("multistep-recommend", () 
     pathLimitK: 100,
     start: "",
     target: "",
+    branchTarget: "",
     sharedOutputs: true,
     excludeEquipment: true,
     excludeCharms: true,

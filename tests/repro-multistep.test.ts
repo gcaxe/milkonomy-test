@@ -980,3 +980,45 @@ it("三造加强化在便宜保护材料限购时保留替代品，两榜按可�
     priceStore.deletePrice({ hrid: mirror })
   }
 }, 60000)
+
+it("太阳石主线转化星光碎片，另一路月亮石点金，分支限定后两榜都能配平并带入限购", async () => {
+  const { balanceAndMutate } = await boot()
+  const { collectSingleSteps, evaluateMatch } = await import("@/pages/multistep/utils/recommend")
+  const { searchRoutes } = await import("@/pages/multistep/utils/routeSearch")
+  const { decodePlanCode, encodePlanCode } = await import("@/pages/multistep/utils/planCode")
+  const opts = {
+    ...searchDefaults,
+    start: "/items/sunstone",
+    target: "/items/star_fragment",
+    branchTarget: "/items/coin",
+    primary: "alchemy" as const,
+    secondary: "crafting" as const,
+    sharedOutputs: true,
+    threshold: 70e6,
+    maxPaths: 1000,
+    maxII: 2,
+    maxPurpleNodes: 3,
+    materialLimits: { "/items/moonstone": 0 },
+    startLimit: 100,
+    capital: 500e6
+  }
+  const steps = await collectSingleSteps(opts)
+  const results = await searchRoutes(steps, opts)
+  for (const mode of ["pre", "post"] as const) {
+    expect(results[mode].every(m => m.route.slice(1).some(n => n.consumer < 0 && n.step.actionHrid.endsWith("/coinify")))).toBe(true)
+    const row = results[mode].find(m => m.route.length === 4
+      && m.route[0].step.mainItemHrid === "/items/crushed_philosophers_stone" && m.route[0].step.catalystRank === 1
+      && m.route[1].step.actionHrid === "/actions/crafting/crushed_philosophers_stone"
+      && m.route[2].step.mainItemHrid === opts.start && m.route[2].step.catalystRank === 1
+      && m.route[3].step.mainItemHrid === "/items/moonstone")!
+    expect(row).toBeTruthy()
+    expect(row.hours).toBeCloseTo(24 * 100 / row.startPD)
+    expect(row.finalItem).toBe(opts.target)
+    const { plan } = evaluateMatch(row, mode)
+    const decoded = await decodePlanCode(await encodePlanCode(plan))
+    const result = balanceAndMutate(decoded.nodes, decoded.wires, decoded.rows)
+    expect(result.steps).toHaveLength(4)
+    expect(result.dailyProfit).toBeCloseTo(row.profitPD, 2)
+    expect([...result.purchases.values()].some(p => p.hrid === "/items/moonstone")).toBe(false)
+  }
+}, 60000)

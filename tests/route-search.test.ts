@@ -734,3 +734,75 @@ it("同一起点和成品在两榜独立选优，考虑税额、预算、备用�
     expect(filtered[0].combinedProfitPD).toBeGreaterThan(filtered[0].limitedProfitPD)
   }
 })
+
+it("先按分支目标选出第二个末端，保留原先会被更高利润挤掉的多根图", async () => {
+  const source = step("mid", ["raw"], 25)
+  source.outputs.push({ hrid: "side", count: 2, price: 12, tax: 0.48, main: true })
+  const root = step("end", ["mid"], 80)
+  const top = step("top", ["side"], 250)
+  const lower = step("other", ["side"], 55)
+  lower.outputs.push({ hrid: "wanted", count: 0.1, price: 10, tax: 0.4, main: true })
+  top.outputs.push({ ...lower.outputs[1], main: false }, { ...lower.outputs[1], count: 0 })
+  const steps = [source, root, top, lower]
+  const opts = { ...options, sharedOutputs: true, target: "end", maxPurpleNodes: 2 }
+  const before = await searchRoutes(steps, opts)
+  expect(before.post.map(branchProducts)).toEqual([[["top"]], []])
+  const result = await searchRoutes(steps, { ...opts, branchTarget: "wanted", maxPaths: 1 })
+  expect(result.stats).toEqual({ searched: 1, pre: 1, post: 1 })
+  expect(result.truncated).toBe(false)
+  for (const mode of ["pre", "post"] as const) {
+    const [row] = result[mode]
+    expect(row.finalItem).toBe("end")
+    expect(row.startItem).toBe("raw")
+    expect(branchProducts(row)).toEqual([["other", "wanted"]])
+    expect(row.route[2].actions).toBe(2)
+    expect(row.profitPD).toBeCloseTo((80 + 2 * 56) * 6 * (mode === "pre" ? 1 : 0.96) - 60)
+  }
+  const noMatch = await searchRoutes(steps, { ...opts, branchTarget: "wanted", maxII: 0, threshold: 1e10 })
+  expect(noMatch.stats.searched).toBe(0)
+  const noDrop = await searchRoutes([source, root, top], { ...opts, branchTarget: "wanted" })
+  expect(noDrop.stats.searched).toBe(0)
+})
+
+it("分支目标固定了多根图方向，未指定主目标时也不会按末步利润顺序误去重", async () => {
+  const source = step("mid", ["raw"], 25)
+  source.outputs.push({ hrid: "side", count: 1, price: 1, tax: 0.04, main: true })
+  const root = step("end", ["mid"], 80)
+  const target = step("wanted", ["side"], 250)
+  const opts = { ...options, sharedOutputs: true, branchTarget: "wanted", maxPurpleNodes: 2 }
+  const { post } = await searchRoutes([source, root, target], opts)
+  expect(post.map(r => r.finalItem)).toEqual(["end"])
+  expect(post.map(branchProducts)).toEqual([[["wanted"]]])
+})
+
+it("指定分支时在多级旁路保留亏损的供给步骤，先共用再检查限购和外购缺价", async () => {
+  const source = step("mid", ["raw"], 1)
+  source.inputs[0].price = 90
+  source.outputs.push({ hrid: "side", count: 2, price: 10, tax: 0.4, main: true }, { hrid: "aux", count: 1, price: 5, tax: 0.2, main: true })
+  const bridge = step("bridge", ["mid"], 30)
+  const root = step("end", ["base", "bridge"], 200)
+  const target = step("wanted", ["side", "aux"], 50)
+  target.inputs[1].count = 0.5
+  target.inputs[1].price = -1
+  const others = Array.from({ length: 60 }, (_, i) => step("bridge", [`other${i}`], 100))
+  const steps = [root, ...others, source, bridge, target]
+  const opts = {
+    ...options,
+    start: "base",
+    target: "end",
+    branchTarget: "wanted",
+    sharedOutputs: true,
+    materialLimits: { side: 0, aux: 0, raw: 2 },
+    maxPaths: 1
+  }
+  const result = await searchRoutes(steps, opts)
+  for (const mode of ["pre", "post"] as const) {
+    const [row] = result[mode]
+    expect(row.extra.map(e => e.rainbow)).toEqual([false, true])
+    expect(row.hours).toBeCloseTo(10)
+    expect(row.limitedProfitPD).toBeCloseTo(mode === "pre" ? 400 : 376)
+  }
+  for (const changes of [{ maxPurpleNodes: 2 }, { maxII: 1 }, { start: "wrong" }]) {
+    expect((await searchRoutes(steps, { ...opts, ...changes })).pre).toHaveLength(0)
+  }
+})

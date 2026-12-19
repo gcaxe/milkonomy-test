@@ -33,6 +33,7 @@ export interface SearchOptions extends PurchaseLimits {
   standbyPD?: number
   profitRateMin: number
   target?: string
+  branchTarget?: string
   sharedOutputs?: boolean
   primary?: SearchSkill
   secondary?: SearchSkill
@@ -154,6 +155,7 @@ interface Consumer extends Totals {
 interface Supplier {
   entry: IndexedStep
   output: number
+  branchLow: number
 }
 
 /**
@@ -178,10 +180,65 @@ function indexSuppliers(all: Map<string, Supplier[]>) {
   return { all, high }
 }
 
-function* routes(root: IndexedStep, suppliers: ReturnType<typeof indexSuppliers>, options: SearchOptions, size: number, minLow: Map<string, number>[]) {
+/**
+ * 指定第二个末端时，预计算每个供给引脚还能否用其他产物驱动它。
+ * 再沿所有非自动输入向上查找可能的分叉，按剩余深度给出所需低利润步数下界。
+ * 不预判缺价、共用或重复动作，避免剪掉接上游后才可行的组合。
+ */
+function branchBounds(suppliers: Map<string, Supplier[]>, materials: Map<string, Material>, depth: number) {
+  for (const list of suppliers.values()) {
+    for (const supplier of list) {
+      let low = Infinity
+      const outputs = supplier.entry.step.outputs
+      for (let i = 0; i < outputs.length; i++) {
+        const item = outputs[i]
+        if (i === supplier.output || !item.main || !(item.count > 0) || item.hrid === "/items/coin") continue
+        const material = materials.get(item.hrid)
+        if (material?.all.length) low = Math.min(low, material.high.length ? 0 : 1)
+      }
+      supplier.branchLow = low
+    }
+  }
+
+  const bounds = [new Map<string, number>()]
+  for (let d = 1; d < depth; d++) {
+    const best = new Map<string, number>()
+    for (const [hrid, list] of suppliers) {
+      let low = Infinity
+      for (const { entry, branchLow } of list) {
+        let next = branchLow
+        for (const item of entry.step.inputs) {
+          if (!item.auto && item.count > 0) next = Math.min(next, bounds[d - 1].get(item.hrid) ?? Infinity)
+        }
+        low = Math.min(low, entry.low + next)
+        if (!low) break
+      }
+      if (low < Infinity) best.set(hrid, low)
+    }
+    bounds.push(best)
+  }
+  return bounds
+}
+
+function* routes(root: IndexedStep, suppliers: ReturnType<typeof indexSuppliers>, options: SearchOptions, size: number, minLow: Map<string, number>[], bounds?: Map<string, number>[]) {
   let attempts = 0
   const parts: Part[] = [{ step: root.step, actions: 1, depth: 1, consumer: -1, input: -1, output: -1 }]
-  function* grow(totals: Totals, remaining: number, from: number, pin: number, driver: number, savedTax: number): Generator<Candidate | null> {
+  // 已有主干不能直接分叉时，还能从未处理的引脚接入新的供给者。
+  function canBranch(from: number, pin: number, remaining: number) {
+    if (!bounds) return true
+    for (let c = from; c < parts.length; c++) {
+      const { step, depth } = parts[c]
+      const left = Math.min(options.maxPurpleNodes - depth, size - parts.length)
+      const costs = bounds[left]
+      for (let i = c === from ? pin : 0; i < step.inputs.length; i++) {
+        const item = step.inputs[i]
+        if (!item.auto && item.count > 0 && (costs.get(item.hrid) ?? Infinity) <= remaining) return true
+      }
+    }
+    return false
+  }
+  function* grow(totals: Totals, remaining: number, from: number, pin: number, driver: number, savedTax: number, branchLow: number): Generator<Candidate | null> {
+    if (branchLow > remaining && !canBranch(from, pin, remaining)) return
     const allowed = remaining > 0 ? suppliers.all : suppliers.high
     for (let c = from; c < parts.length; c++) {
       if (options.start && c > driver && parts[driver].step.inputs[0].hrid !== options.start) break
@@ -197,13 +254,16 @@ function* routes(root: IndexedStep, suppliers: ReturnType<typeof indexSuppliers>
         if (options.start && c === driver && !isDriver && parent.step.inputs[0].hrid !== options.start) break
         const quantity = parent.actions * input.count
         if (!(quantity > 0)) continue
-        for (const { entry, output } of allowed.get(input.hrid) ?? []) {
+        for (const { entry, output, branchLow: directLow } of allowed.get(input.hrid) ?? []) {
           // 连续尝试仍未产出路线时轮换到其他末端，不扣搜索预算，并允许外层响应取消。
           if (++attempts >= ATTEMPTS_PER_TURN) {
             attempts = 0
             yield null
           }
           if (parts.some(p => p.step === entry.step)) continue
+          const nextLow = Math.min(branchLow, directLow)
+          const mayBranch = nextLow <= remaining - entry.low
+          if (!mayBranch && parts.length + 1 === size) continue
           const nextDriver = isDriver ? parts.length : driver
           const startHrid = isDriver ? entry.step.inputs[0].hrid : parts[driver].step.inputs[0].hrid
           if (options.start) {
@@ -222,17 +282,17 @@ function* routes(root: IndexedStep, suppliers: ReturnType<typeof indexSuppliers>
           }
           parts.push({ step: entry.step, actions, depth: parent.depth + 1, consumer: c, input: i, output })
           const saved = savedTax + product.tax * quantity
-          if ((parts.length === size || (size === Infinity && parts.length >= 4)) && (!options.start || startHrid === options.start)) {
+          if (mayBranch && (parts.length === size || (size === Infinity && parts.length >= 4)) && (!options.start || startHrid === options.start)) {
             attempts = 0
             yield { parts, totals: next, extra: [], savedTax: saved }
           }
-          if (parts.length < size) yield * grow(next, remaining - entry.low, c, i + 1, nextDriver, saved)
+          if (parts.length < size) yield * grow(next, remaining - entry.low, c, i + 1, nextDriver, saved, nextLow)
           parts.pop()
         }
       }
     }
   }
-  yield * grow(root, options.maxII - root.low, 0, 0, 0, 0)
+  yield * grow(root, options.maxII - root.low, 0, 0, 0, 0, bounds ? Infinity : 0)
 }
 
 /** 蓝线已确定所有加工的次数。试连跨分支的彩虹线时也要检查整个图的环和最长路径。 */
@@ -371,6 +431,7 @@ function indexBranches(indexed: IndexedStep[], options: SearchOptions, limits: L
     const { step, low, time, revenue, tax } = entry
     order.set(step, id)
     if (step.enhance) continue
+    if (options.branchTarget && !step.outputs.some(p => p.main && p.count > 0 && p.hrid === options.branchTarget)) continue
     const primary = !!options.primary && step.actionHrid.startsWith(`/actions/${options.primary}/`)
     step.inputs.forEach(({ hrid, count, price, auto }, input) => {
       if (auto || !(count > 0)) return
@@ -498,7 +559,7 @@ function bestBranches(base: Candidate, shared: Candidate | undefined, branches: 
   const demand = limits.map(([hrid]) => purchaseDemand(parts, base.extra, hrid))
   const sharedDemand = shared && limits.map(([hrid]) => purchaseDemand(parts, shared.extra, hrid))
   // 两个末端都能作为主干时，按固定顺序只保留一种构造。指定起点/成品时保留匹配方向。
-  const deduplicate = !options.start && !options.target && parts.filter(n => n.consumer === 0).length === 1
+  const deduplicate = !options.start && !options.target && !options.branchTarget && parts.filter(n => n.consumer === 0).length === 1
   for (const driver of available) {
     const { producer, output, material } = driver
     const source = parts[producer]
@@ -691,7 +752,7 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
       // 点金的数量代表成功次数，金币价值在单价里，不能把一次成功当一枚中间金币。
       if (!p.main || !(p.count > 0) || p.hrid === "/items/coin") return
       if (!suppliers.has(p.hrid)) suppliers.set(p.hrid, [])
-      suppliers.get(p.hrid)!.push({ entry, output })
+      suppliers.get(p.hrid)!.push({ entry, output, branchLow: 0 })
     })
   }
 
@@ -723,6 +784,7 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
     }
   }
 
+  const bounds = branches && options.branchTarget ? branchBounds(suppliers, branches.materials, options.maxPurpleNodes) : undefined
   const byOutput = indexSuppliers(suppliers)
   let searched = 0
   const pre = leaderboard("pre", options, limits)
@@ -741,7 +803,7 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
   const activeRoots = roots.filter(({ root }) => !options.start || (minLow[options.maxPurpleNodes - 1].get(root.step.inputs[0].hrid) ?? Infinity) <= options.maxII - root.low)
   function* roundRobin(sizes: number[]) {
     let active = activeRoots.flatMap(({ root, finalPin }) => sizes.map(size => ({
-      it: routes(root, byOutput, options, size, minLow),
+      it: routes(root, byOutput, options, size, minLow, bounds),
       finalPin
     })))
     while (active.length) {
@@ -774,21 +836,24 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
     }
     if (!route.value) continue
     const { candidate, finalPin } = route.value
-    if (!record(candidate, finalPin)) return finish(true)
+    if (!bounds && !record(candidate, finalPin)) return finish(true)
     if (branches) {
       const shared = shareMaterials(candidate, options.maxPurpleNodes)
-      if (shared && !record(shared, finalPin)) return finish(true)
-      for (const branch of bestBranches(candidate, shared, branches, options)) {
+      if (!bounds && shared && !record(shared, finalPin)) return finish(true)
+      const matches = bestBranches(candidate, shared, branches, options)
+      // 指定分支时只记录多根图。已尝试但未通过门槛的主干也占一次搜索量。
+      if (bounds && !matches.length && !record(undefined, finalPin)) return finish(true)
+      for (const branch of matches) {
         if (!record(branch, finalPin)) return finish(true)
       }
     }
   }
   return finish(false)
 
-  function record(candidate: Candidate, finalPin: number) {
+  function record(candidate: Candidate | undefined, finalPin: number) {
     if (searched >= options.maxPaths) return false
     searched++
-    if (!candidate.totals.missing) {
+    if (candidate && !candidate.totals.missing) {
       pre.add(candidate, finalPin)
       post.add(candidate, finalPin)
     }

@@ -11,7 +11,7 @@ import { branchProducts, selectRoutes } from "../utils/routeRanking"
 import { longestBranch } from "../utils/routeSearch"
 import RecommendDetails from "./RecommendDetails.vue"
 
-const props = defineProps<{ rows: Match[], mode: TaxMode, primary?: string, constrained: boolean, standbyProfit?: number }>()
+const props = defineProps<{ rows: Match[], mode: TaxMode, primary?: string, branchTarget?: string, constrained: boolean, standbyProfit?: number }>()
 const { t } = useI18n()
 const page = ref(1)
 const pageSize = 20
@@ -115,7 +115,7 @@ const pagedRows = computed(() => sorted.value.slice((page.value - 1) * pageSize,
       <el-checkbox v-if="standbyProfit" v-model="beatsStandby">
         {{ t('只看优于全天做备用项目') }}
       </el-checkbox>
-      <el-checkbox v-if="hasBranches" v-model="branchesOnly">
+      <el-checkbox v-if="hasBranches && !branchTarget" v-model="branchesOnly">
         {{ t('只看多根') }}
       </el-checkbox>
       <el-checkbox v-if="hasShared" v-model="sharedOnly">
@@ -160,7 +160,7 @@ const pagedRows = computed(() => sorted.value.slice((page.value - 1) * pageSize,
           <template v-if="branched(row)">
             <div v-for="(products, index) in branchProducts(row)" :key="index" class="branch-products">
               <el-tooltip v-if="products.length" :content="products.map(itemName).join(' · ')" :disabled="products.length === 1">
-                <span>{{ t('分支') }} · {{ itemName(products[0]) }}<template v-if="products.length > 1"> +{{ products.length - 1 }}</template></span>
+                <span>{{ t('分支') }} · {{ itemName(branchTarget && products.includes(branchTarget) ? branchTarget : products[0]) }}<template v-if="products.length > 1"> +{{ products.length - 1 }}</template></span>
               </el-tooltip>
             </div>
           </template>

@@ -735,6 +735,8 @@ export default {
   "存在无挂单物品，请核对自定义价格和实际成交情况": "Missing listings. Check custom prices and actual availability.",
   "配方未能完整配平，请检查原料数量与连线": "Could not balance all steps. Check quantities and connections.",
   "多步配方搜索说明": "A search builds both rankings. Daily profit and profit rate filters apply separately to each. M means one million coins.\nThe cutoff counts steps with low pre-tax daily profit, including losses. The allowance applies to the entire route.\nSearch favors two- and three-step recipes while also exploring longer ones. Steps counts every action. Depth counts actions along the longest path, including shared materials. Choose a target to focus on one output, including primary transmutation and decomposition drops.\nThe first ingredient drives the blueprint. Expand a row for time shares, tax and both codes. Unit profit is per target item or successful coinification.",
+  "分支目标产物": "Branch target product",
+  "只搜索多根路线。分支目标须由第二个末端动作产出，不含平凡掉落。": "Only routes with two final actions are included. The second must produce the branch target as a primary output.",
   "搜索副产物分支与共用原料": "Include branching and shared materials",
   "指定的起始物品本轮允许使用，已保存的排除清单不变。": "Your selected first ingredient overrides its exclusion for this search only.",
   "中间品省税 / 天": "Tax avoided / day",
