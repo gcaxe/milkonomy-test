@@ -3,7 +3,7 @@ import type { RouteGrouping } from "../utils/routeRanking"
 import type { Match, TaxMode } from "../utils/routeSearch"
 import ItemIcon from "@@/components/ItemIcon/index.vue"
 import * as Format from "@@/utils/format"
-import { computed, ref, watch } from "vue"
+import { computed, ref, shallowReactive, watch } from "vue"
 import { getItemDetailOf } from "@/common/apis/game"
 import { itemSearchText } from "@/common/utils/pinyin"
 import { getTrans } from "@/locales"
@@ -45,20 +45,47 @@ const groups = computed(() => {
   if (hasBranches.value) choices.push(["products", "相同起点和各末端产物"])
   return choices
 })
-const initialSort = props.standbyProfit ? "combinedProfitPD" : props.constrained ? "limitedProfitPD" : "profitPD"
-const sort = ref<{ prop: "profitPD" | "profitPH" | "profitRate" | "profitPerUnit" | "taxPD" | "costPD" | "primaryShare" | "limitedProfitPD" | "combinedProfitPD" | "hours" | "advantagePD", order: string }>({
-  prop: initialSort,
+
+type SortProp = "profitPD" | "profitPH" | "profitRate" | "profitPerUnit" | "taxPD" | "costPD" | "primaryShare" | "limitedProfitPD" | "combinedProfitPD" | "hours" | "advantagePD"
+type SortOrder = "ascending" | "descending"
+const sort = ref<{ prop: SortProp, order?: SortOrder }>({
+  prop: props.standbyProfit ? "combinedProfitPD" : props.constrained ? "limitedProfitPD" : "profitPD",
   order: "descending"
 })
-const columns = [
-  ["profitPD", "满负荷日利润"],
-  ["advantagePD", "比单做末步 / 天"],
-  ["profitPH", "利润 / h"],
-  ["profitRate", "利润率"],
-  ["costPD", "成本 / 天"],
-  ["taxPD", "市场税 / 天"],
-  ["profitPerUnit", "利润 / 次"]
-] as const
+function sortBy(prop: SortProp, direction?: SortOrder) {
+  const current = sort.value.prop === prop ? sort.value.order : undefined
+  // 点击标题循环切换升序、降序和原顺序。点击箭头可直接选择或取消该方向。
+  if (direction) {
+    sort.value = { prop, order: direction === current ? undefined : direction }
+  } else {
+    sort.value = { prop, order: current === "ascending" ? "descending" : current === "descending" ? undefined : "ascending" }
+  }
+}
+
+const columns = computed(() => {
+  const values: [SortProp, string, number][] = []
+  if (props.standbyProfit) values.push(["combinedProfitPD", "含备用项目的日利润", 157])
+  if (props.constrained) values.push(["limitedProfitPD", "受限日利润", 124], ["hours", "可做工时", 110])
+  if (props.primary) values.push(["primaryShare", "主修工时", 110])
+  values.push(
+    ["profitPD", "满负荷日利润", 114],
+    ["advantagePD", "比单做末步 / 天", 138],
+    ["profitPH", "利润 / h", 114],
+    ["profitRate", "利润率", 114],
+    ["costPD", "成本 / 天", 114],
+    ["taxPD", "市场税 / 天", 114],
+    ["profitPerUnit", "利润 / 次", 114]
+  )
+  return values
+})
+
+function formatMetric(row: Match, prop: SortProp) {
+  const value = row[prop]
+  if (value == null) return "—"
+  if (prop === "hours") return Format.costTime(value * 3600e9)
+  if (prop === "primaryShare" || prop === "profitRate") return Format.percent(value)
+  return (prop === "advantagePD" && value > 0 ? "+" : "") + Format.money(value)
+}
 
 function itemName(hrid: string) {
   return getTrans(getItemDetailOf(hrid)?.name ?? "")
@@ -77,7 +104,7 @@ const selected = computed(() => {
 })
 const sorted = computed(() => {
   const rows = selected.value.slice()
-  // Element Plus 内置排序只会重排传入的当前页，必须先排序后分页。
+  // 先对全部入选路线排序，再分页。
   const { prop, order } = sort.value
   if (order) {
     rows.sort((a, b) => {
@@ -95,10 +122,18 @@ watch(sorted, () => {
 })
 const pagedRows = computed<Match[]>((previous) => {
   const rows = sorted.value.slice((page.value - 1) * pageSize, page.value * pageSize)
-  // Element Plus 更换数据数组会收起详情。筛选后本页路线和顺序未变时保留展开的配方码。
+  // 筛选后本页路线和顺序未变时保留展开的配方码。
   if (previous?.length === rows.length && rows.every((row, i) => row === previous[i])) return previous
   return rows
 })
+
+// 展开状态只属于当前页。即使不同路线有相同的起点和产物，也不能串用配方码。
+const expanded = shallowReactive(new Set<number>())
+watch(pagedRows, () => expanded.clear())
+function toggleDetails(index: number) {
+  if (expanded.has(index)) expanded.delete(index)
+  else expanded.add(index)
+}
 </script>
 
 <template>
@@ -136,86 +171,90 @@ const pagedRows = computed<Match[]>((previous) => {
         {{ t('清除表格筛选') }}
       </el-button>
     </div>
-    <el-table
-      v-show="sorted.length"
-      :data="pagedRows"
-      :default-sort="{ prop: initialSort, order: 'descending' }"
-      size="small"
-      @sort-change="value => sort = value"
-    >
-      <el-table-column :label="t('展开')" width="58" align="center" type="expand">
-        <template #default="{ row }">
-          <RecommendDetails :row="row" :mode="mode" :constrained="constrained" :standby-profit="standbyProfit" />
-        </template>
-      </el-table-column>
-      <el-table-column :label="t('起始物品')" min-width="155">
-        <template #default="{ row }">
-          <div class="item-cell">
-            <ItemIcon :hrid="row.startItem" :width="24" :height="24" />
-            {{ itemName(row.startItem) }}
-          </div>
-        </template>
-      </el-table-column>
-      <el-table-column :label="t('目标产物')" min-width="155">
-        <template #default="{ row }">
-          <div class="item-cell">
-            <ItemIcon :hrid="row.finalItem" :width="24" :height="24" />
-            {{ itemName(row.finalItem) }}<strong v-if="row.route[0].step.enhance">+{{ row.route[0].step.enhance.enhanceLevel }}</strong>
-          </div>
-          <div v-if="row.route[0].step.enhance && row.route[0].step.enhance.protectLevel < row.route[0].step.enhance.enhanceLevel" class="branch-products">
-            {{ t('保护材料') }} · {{ itemName(row.route[0].step.enhance.protectionHrid) }}
-          </div>
-          <template v-if="branched(row)">
-            <div v-for="(products, index) in branchProducts(row)" :key="index" class="branch-products">
-              <el-tooltip v-if="products.length" :content="products.map(itemName).join(' · ')" :disabled="products.length === 1">
-                <span>{{ t('分支') }} · {{ itemName(branchTarget && products.includes(branchTarget) ? branchTarget : products[0]) }}<template v-if="products.length > 1"> +{{ products.length - 1 }}</template></span>
-              </el-tooltip>
-            </div>
+    <div v-show="sorted.length" class="route-scroll">
+      <table class="route-table" :aria-label="t('多步配方搜索')">
+        <thead>
+          <tr>
+            <th scope="col" style="width: 58px">
+              {{ t('展开') }}
+            </th>
+            <th scope="col" class="item-heading">
+              {{ t('起始物品') }}
+            </th>
+            <th scope="col" class="item-heading">
+              {{ t('目标产物') }}
+            </th>
+            <th scope="col" style="width: 121px">
+              {{ t('总步数 / 最长分支') }}
+            </th>
+            <th v-for="[prop, label, width] in columns" :key="prop" scope="col" :style="{ width: `${width}px` }" :aria-sort="sort.prop === prop ? sort.order : undefined">
+              <button type="button" class="sort-button" @click="sortBy(prop)">
+                {{ t(label) }}
+                <span class="arrows" aria-hidden="true">
+                  <span class="ascending" @click.stop="sortBy(prop, 'ascending')" />
+                  <span class="descending" @click.stop="sortBy(prop, 'descending')" />
+                </span>
+              </button>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <template v-for="(row, index) in pagedRows" :key="index">
+            <tr class="route-row">
+              <td>
+                <button
+                  type="button"
+                  class="expand-button"
+                  :aria-expanded="expanded.has(index)"
+                  :aria-label="`${t('展开')} ${(page - 1) * pageSize + index + 1} · ${itemName(row.startItem)} → ${itemName(row.finalItem)}`"
+                  @click="toggleDetails(index)"
+                />
+              </td>
+              <td>
+                <div class="item-cell">
+                  <ItemIcon :hrid="row.startItem" :width="24" :height="24" />
+                  {{ itemName(row.startItem) }}
+                </div>
+              </td>
+              <td>
+                <div class="item-cell">
+                  <ItemIcon :hrid="row.finalItem" :width="24" :height="24" />
+                  {{ itemName(row.finalItem) }}<strong v-if="row.route[0].step.enhance">+{{ row.route[0].step.enhance.enhanceLevel }}</strong>
+                </div>
+                <div v-if="row.route[0].step.enhance && row.route[0].step.enhance.protectLevel < row.route[0].step.enhance.enhanceLevel" class="branch-products">
+                  {{ t('保护材料') }} · {{ itemName(row.route[0].step.enhance.protectionHrid) }}
+                </div>
+                <template v-if="branched(row)">
+                  <div v-for="(products, branch) in branchProducts(row)" :key="branch" class="branch-products">
+                    <el-tooltip v-if="products.length > 1" :content="products.map(itemName).join(' · ')">
+                      <span tabindex="0">{{ t('分支') }} · {{ itemName(branchTarget && products.includes(branchTarget) ? branchTarget : products[0]) }} +{{ products.length - 1 }}</span>
+                    </el-tooltip>
+                    <span v-else-if="products.length">{{ t('分支') }} · {{ itemName(products[0]) }}</span>
+                  </div>
+                </template>
+              </td>
+              <td>
+                <div>{{ row.route.length }} / {{ longestBranch(row.route, row.extra) }}</div>
+                <el-tag v-if="branched(row)" size="small" disable-transitions>
+                  {{ t('多根') }}
+                </el-tag>
+                <el-tag v-if="shared(row)" type="success" size="small" disable-transitions>
+                  {{ t('共用') }}
+                </el-tag>
+              </td>
+              <td v-for="[prop] in columns" :key="prop" class="metric" :class="{ loss: prop === 'advantagePD' && (row.advantagePD ?? 0) < 0 }">
+                {{ formatMetric(row, prop) }}
+              </td>
+            </tr>
+            <tr v-if="expanded.has(index)">
+              <td class="detail-cell" :colspan="4 + columns.length">
+                <RecommendDetails class="route-details" :row="row" :mode="mode" :constrained="constrained" :standby-profit="standbyProfit" />
+              </td>
+            </tr>
           </template>
-        </template>
-      </el-table-column>
-      <el-table-column :label="t('总步数 / 最长分支')" width="121" align="center">
-        <template #default="{ row }">
-          <div>{{ row.route.length }} / {{ longestBranch(row.route, row.extra) }}</div>
-          <el-tag v-if="branched(row)" size="small" disable-transitions>
-            {{ t('多根') }}
-          </el-tag>
-          <el-tag v-if="shared(row)" type="success" size="small" disable-transitions>
-            {{ t('共用') }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column v-if="standbyProfit" prop="combinedProfitPD" :label="t('含备用项目的日利润')" min-width="157" align="right" sortable="custom">
-        <template #default="{ row }">
-          <span class="combined-profit">{{ Format.money(row.combinedProfitPD) }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column v-if="constrained" prop="limitedProfitPD" :label="t('受限日利润')" min-width="124" align="right" sortable="custom">
-        <template #default="{ row }">
-          {{ Format.money(row.limitedProfitPD) }}
-        </template>
-      </el-table-column>
-      <el-table-column v-if="constrained" prop="hours" :label="t('可做工时')" min-width="110" align="right" sortable="custom">
-        <template #default="{ row }">
-          {{ Format.costTime(row.hours * 3600e9) }}
-        </template>
-      </el-table-column>
-      <el-table-column v-if="primary" prop="primaryShare" :label="t('主修工时')" min-width="110" align="right" sortable="custom">
-        <template #default="{ row }">
-          {{ Format.percent(row.primaryShare) }}
-        </template>
-      </el-table-column>
-      <el-table-column v-for="[prop, label] in columns" :key="prop" :prop="prop" :label="t(label)" align="right" :min-width="prop === 'advantagePD' ? 138 : 114" sortable="custom">
-        <template #default="{ row }">
-          <span v-if="prop === 'advantagePD'" class="advantage" :class="{ loss: row.advantagePD < 0 }">
-            {{ row.advantagePD == null ? '—' : (row.advantagePD > 0 ? '+' : '') + Format.money(row.advantagePD) }}
-          </span>
-          <template v-else>
-            {{ prop === 'profitRate' ? Format.percent(row[prop]) : Format.money(row[prop]) }}
-          </template>
-        </template>
-      </el-table-column>
-    </el-table>
+        </tbody>
+      </table>
+    </div>
     <div v-if="sorted.length" class="pager-wrapper">
       <el-pagination v-model:current-page="page" background layout="total, prev, pager, next" :pager-count="5" :page-size="pageSize" :total="sorted.length" />
     </div>
@@ -223,7 +262,107 @@ const pagedRows = computed<Match[]>((previous) => {
 </template>
 
 <style lang="scss" scoped>
-.advantage.loss {
+.route-scroll {
+  container-type: inline-size;
+  overflow-x: auto;
+}
+.route-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+  th,
+  .route-row > td {
+    line-height: 23px;
+  }
+  th,
+  td {
+    border-bottom: 1px solid var(--el-border-color-lighter);
+    padding: 4px 8px;
+    overflow-wrap: anywhere;
+  }
+  th {
+    color: var(--el-text-color-secondary);
+  }
+  .detail-cell {
+    padding: 4px 0;
+  }
+  // 详情随可见区域排版，横向看利润列时仍能看到配方码与操作按钮。
+  .route-details {
+    width: 100cqi;
+    position: sticky;
+    left: 0;
+  }
+  .item-heading {
+    width: 155px;
+    text-align: left;
+  }
+  .route-row:hover {
+    background: var(--el-fill-color-light);
+  }
+  .route-row > td:first-child,
+  .route-row > td:nth-child(4) {
+    text-align: center;
+  }
+  button {
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 0;
+    border: 0;
+    cursor: pointer;
+  }
+}
+.expand-button {
+  width: 32px;
+  height: 32px;
+  vertical-align: middle;
+  &::before {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border: solid currentColor;
+    border-width: 1px 1px 0 0;
+    transform: rotate(45deg);
+  }
+  &[aria-expanded="true"]::before {
+    transform: rotate(135deg);
+  }
+}
+.sort-button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: flex-end;
+  text-align: right;
+  gap: 6px;
+}
+.arrows {
+  flex: none;
+  span {
+    display: block;
+    border: 5px solid transparent;
+  }
+  .ascending {
+    border-bottom-color: var(--el-text-color-placeholder);
+    margin-bottom: 2px;
+  }
+  .descending {
+    border-top-color: var(--el-text-color-placeholder);
+  }
+}
+[aria-sort="ascending"] .ascending {
+  border-bottom-color: var(--el-color-primary);
+}
+[aria-sort="descending"] .descending {
+  border-top-color: var(--el-color-primary);
+}
+.metric {
+  text-align: right;
+}
+.metric.loss {
   color: var(--el-color-danger);
 }
 .branch-products {
