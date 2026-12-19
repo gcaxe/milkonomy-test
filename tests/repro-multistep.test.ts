@@ -508,12 +508,38 @@ const searchDefaults = {
   excludeItems: []
 }
 
+it("搜索配方编号覆盖当前可用的加工和炼金动作，所有档位的输入输出均按原顺序还原", async () => {
+  await boot()
+  const { collectSingleSteps } = await import("@/pages/multistep/utils/recommend")
+  const { PlanWriter, PlanReader } = await import("@/pages/multistep/utils/planBytes")
+  const { recipeCodes, readRecipe } = await import("@/pages/multistep/utils/routeRecipes")
+  const steps = await collectSingleSteps({ ...searchDefaults, excludeEquipment: false, excludeCharms: false })
+  const route = steps.map(step => ({ step, consumer: -1, input: -1, output: -1 }))
+  const codes = recipeCodes({ route, extra: [] })!
+  expect(steps.length).toBeGreaterThan(1000)
+  expect(codes).toHaveLength(steps.length)
+  const writer = new PlanWriter()
+  for (const code of codes) writer.uint(code)
+  const reader = new PlanReader(writer.finish())
+  const pin = ({ hrid }: { hrid: string }) => ({ hrid })
+  const expected = steps.map(({ mainItemHrid, funcClass, actionHrid, catalystRank, inputs, outputs }) => ({
+    mainItemHrid,
+    funcClass,
+    actionHrid,
+    catalystRank,
+    inputs: inputs.filter(i => !i.auto).map(pin),
+    outputs: outputs.map(pin)
+  }))
+  expect(codes.map(() => readRecipe(reader))).toEqual(expected)
+  reader.end()
+}, 60000)
+
 async function checkRouteCode(row: Match, mode: TaxMode) {
   const { buildPlan } = await import("@/pages/multistep/utils/recommend")
   const { _compactifyPlan, encodeRouteCode, decodePlanCode } = await import("@/pages/multistep/utils/planCode")
   const { balanceAndMutate } = await import("@/pages/multistep/utils/balance")
   const code = await encodeRouteCode(row, mode)
-  expect(code).toMatch(/^02[A-Z0-9]+#$/i)
+  expect(code).toMatch(row.route.some(n => n.step.enhance) ? /^02[A-Z0-9]+#$/i : /^03[A-Z0-9]+#$/i)
   const decoded = await decodePlanCode(`${code} 公会分享`)
   expect(_compactifyPlan(decoded)).toEqual(_compactifyPlan(buildPlan(row, mode)))
   const result = balanceAndMutate(decoded.nodes, decoded.wires, decoded.rows)
@@ -829,7 +855,7 @@ it("主修炼金允许少量制作工时，纯炼金和 100% 主修可排除制�
   const opts = { ...searchDefaults, start: "/items/sunstone", target: "/items/star_fragment", primary: "alchemy" as const, secondary: "crafting" as const, maxII: 2, maxPaths: 500, maxPurpleNodes: 3 }
   const { post } = await searchChains({ ...opts, minPrimaryShare: 0.95 })
   const row = post.find(m => m.route.length === 3 && m.route[1].step.actionHrid === "/actions/crafting/crushed_philosophers_stone")!
-  expect(await checkRouteCode(row, "post")).toBeLessThan(120)
+  expect(await checkRouteCode(row, "post")).toBeLessThan(32)
   expect(row.primaryShare).toBeGreaterThan(0.95)
   expect(row.primaryShare).toBeLessThan(1)
   for (const config of [{ secondary: undefined }, { minPrimaryShare: 1 }]) {
@@ -848,7 +874,7 @@ it("单修炼金可找到两种催化剂分解海盗精炼碎片，再点金海�
       && m.route[0].step.catalystRank === 0 && m.route[1].step.actionHrid.endsWith("/decompose") && m.route[1].step.catalystRank === rank)!
     expect(row).toBeTruthy()
     expect(row.primaryShare).toBeCloseTo(1)
-    expect(await checkRouteCode(row, "post")).toBeLessThan(90)
+    expect(await checkRouteCode(row, "post")).toBeLessThan(25)
     const { result, plan } = evaluateMatch(row, "post")
     expect(result.dailyProfit).toBeCloseTo(row.profitPD, 2)
     const { planSupplies, purchaseKey } = await import("@/pages/multistep/utils/supplies")

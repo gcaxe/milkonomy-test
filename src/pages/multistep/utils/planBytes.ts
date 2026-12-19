@@ -23,6 +23,14 @@ function checksum(bytes: number[]) {
   return crc
 }
 
+export function idOf(hrid: string) {
+  return Object.hasOwn(ids, hrid) ? ids[hrid as keyof typeof ids] : 0
+}
+
+export function hridOf(id: number) {
+  return byId.get(id) ?? invalid()
+}
+
 export class PlanWriter {
   private bytes: number[] = []
 
@@ -43,7 +51,7 @@ export class PlanWriter {
 
   id(hrid: string) {
     // 新数据先于编号表上线时，直接写入原始 HRID，不按本机数据顺序临时分配。
-    const id = Object.hasOwn(ids, hrid) ? ids[hrid as keyof typeof ids] : 0
+    const id = idOf(hrid)
     this.uint(id)
     if (!id) this.text(hrid)
   }
@@ -119,7 +127,7 @@ export class PlanReader {
   id() {
     const id = this.uint()
     if (!id) return this.text()
-    return byId.get(id) ?? invalid()
+    return hridOf(id)
   }
 
   list<T>(read: (i: number) => T) {

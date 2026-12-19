@@ -1,9 +1,10 @@
 import type { MultistepPlan } from "@/pages/multistep/types"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { expect, it } from "vitest"
+import { expect, it, vi } from "vitest"
 import { PlanReader, PlanWriter } from "@/pages/multistep/utils/planBytes"
-import { _compactifyPlan, decodePlanCode, encodePlanCode } from "@/pages/multistep/utils/planCode"
+import { _compactifyPlan, decodePlanCode, encodePlanCode, encodeRouteCode } from "@/pages/multistep/utils/planCode"
+import { buildPlan } from "@/pages/multistep/utils/planGraph"
 import ids from "@/pages/multistep/utils/planIds.json"
 
 it("编号表覆盖全部物品和动作，历史编号不可重排或复用", () => {
@@ -82,4 +83,89 @@ it("分块编码保留零字节和各种尾块，超长整数、损坏字符、�
   for (const bad of [code.slice(0, -2), `02!${code.slice(3)}`, `09${code.slice(2)}`, `02Z${code.slice(3)}`, "02zzzzzzz#"]) {
     await expect(decodePlanCode(bad)).rejects.toThrow()
   }
+})
+
+it("搜索配方只能追加，退役编号不能被重排或复用", () => {
+  const recipes = JSON.parse(readFileSync("src/pages/multistep/utils/planRecipes.json", "utf8"))
+  expect(createHash("sha256").update(JSON.stringify(recipes.slice(0, 2912))).digest("hex"))
+    .toBe("bb3996368a0c49bc9615e0f2b4063001fa7e39fa0127a7342e4a71fedcf19621")
+})
+
+it("两代搜索码的税前、税后、多根和共用连线逐项一致，版本前缀不能互换", async () => {
+  for (const [original, latest] of [
+    ["0204ix8EOEMsLsVo0IcidRU2LKdyD6ERZ1OtADbstbXgAVj9Ai80003vT#", "030E6y1kOCiXfcH2001nj#"],
+    ["0209PcNQSEMsLsVo0IcidRU2LKdyD6ERZ1OtADbstbXgAVj9Ai80003b9#", "030IndGwSCiXfcH2003NK#"],
+    ["0204k5ibaEWFgYksDgZZaYUDJA8bOl0LIV5MG03Ci1Os09EGQfP0ByZLcq04gfFVf0Ve1KaV0VRVKpl0W5GCT0Ikk8aPX09NLJZp1O#", "030E8P6GGHJjQYlsDvjfldj009Pu#"],
+    ["0209QkxneEWFgYksDgZZaYUDJA8bOl0LIV5MG03Ci1Os09EGQfP0ByZLcq04gfFVf0Ve1KaV0VRVKpl0W5GCT0Ikk8aPX09NLJXF21#", "030Ip4LSKHJjQYlsDvjfldj00FJV#"],
+    ["0204mMESoEWFgHZa0o4DzpSCvimzu60CXleDaDNvSIiV005Jhp20Wrhd8n04oFBxI0CcKMpIAVj9Ai8000m7kq0kut2rTDETJjCt0ImvloqERYiz90ERYfxCwDNvW9RX0WfaneW2LO1mnAIWgPuJmIkkSNvPIWg9frv0IkfFxb04XuSA#", "030EAcJfMH65Xv9cHJjQpouDvjg2glHF51pdS0E8XlRX#"],
+    ["0209T1TesEWFgHZa0o4DzpSCvimzu60CXleDaDNvSIiV005Jhp20Wrhd8n04oFBxI0CcKMpIAVj9Ai8000m7kq0kut2rTDETJjCt0ImvloqERYiz90ERYfxCwDNvW9RX0WfaneW2LO1mnAIWgPuJmIkkSNvPIWg9frv0IkfFxb04Y7Nt#", "030IrHYrQH65Xv9cHJjQpouDvjg2glHF51pdS0E8Xh2J#"]
+  ]) {
+    const previous = await decodePlanCode(original)
+    const next = await decodePlanCode(`${latest} 公会备注`)
+    expect(_compactifyPlan(next)).toEqual(_compactifyPlan(previous))
+    await expect(decodePlanCode(`02${latest.slice(2)}`)).rejects.toThrow()
+    await expect(decodePlanCode(`03${original.slice(2)}`)).rejects.toThrow()
+    await expect(decodePlanCode(latest.slice(0, -2))).rejects.toThrow()
+  }
+})
+
+it("动作引脚、催化剂或产物列表变更时回退到逐项记录，保留顺序和重复物品", async () => {
+  const pin = (name: string) => ({ hrid: `/items/${name}` })
+  const step = {
+    funcClass: "B" as const,
+    actionHrid: "/actions/alchemy/coinify",
+    mainItemHrid: "/items/pirate_essence",
+    catalystRank: 1 as const,
+    inputs: [pin("pirate_essence"), pin("catalyst_of_coinification")],
+    outputs: [pin("coin"), pin("large_artisans_crate"), pin("alchemy_essence")]
+  }
+  const route = (value: typeof step) => ({ route: [{ step: value, consumer: -1, input: -1, output: -1 }], extra: [] })
+  expect(await encodeRouteCode(route(step), "post")).toMatch(/^03/)
+  for (const variant of [
+    { actionHrid: "/actions/alchemy/new_action" },
+    { inputs: [step.inputs[0], pin("prime_catalyst")] },
+    { inputs: [step.inputs[0], pin("new_input"), step.inputs[1]] },
+    { outputs: [...step.outputs].reverse() },
+    { outputs: [...step.outputs, pin("coin")] },
+    { outputs: [pin("future_coin"), ...step.outputs.slice(1)] }
+  ]) {
+    const graph = route({ ...step, ...variant })
+    const code = await encodeRouteCode(graph, "post")
+    expect(code).toMatch(/^02/)
+    expect(_compactifyPlan(await decodePlanCode(code))).toEqual(_compactifyPlan(buildPlan(graph, "post")))
+  }
+})
+
+it("取表失败时仍可分享 02，网络恢复后主动导入 03 即可恢复短码", async () => {
+  const graph = {
+    route: [{
+      step: {
+        funcClass: "B" as const,
+        actionHrid: "/actions/alchemy/coinify",
+        mainItemHrid: "/items/pirate_essence",
+        catalystRank: 0 as const,
+        inputs: [{ hrid: "/items/pirate_essence" }],
+        outputs: ["coin", "large_artisans_crate", "alchemy_essence"].map(name => ({ hrid: `/items/${name}` }))
+      },
+      consumer: -1,
+      input: -1,
+      output: -1
+    }],
+    extra: []
+  }
+  const indexed = await encodeRouteCode(graph, "post")
+  expect(indexed).toMatch(/^03/)
+  vi.doMock("@/pages/multistep/utils/routeRecipes", () => {
+    throw new Error("模拟编号表下载失败")
+  })
+  try {
+    const fallback = await encodeRouteCode(graph, "post")
+    expect(fallback).toMatch(/^02/)
+    expect(_compactifyPlan(await decodePlanCode(fallback))).toEqual(_compactifyPlan(buildPlan(graph, "post")))
+  } finally {
+    vi.doUnmock("@/pages/multistep/utils/routeRecipes")
+  }
+  expect(await encodeRouteCode(graph, "pre")).toMatch(/^02/)
+  expect(_compactifyPlan(await decodePlanCode(indexed))).toEqual(_compactifyPlan(buildPlan(graph, "post")))
+  expect(await encodeRouteCode(graph, "post")).toBe(indexed)
 })
