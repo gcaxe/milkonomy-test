@@ -703,6 +703,48 @@ function improveBranchSupply(base: Candidate, parent: Candidate, entry: Consumer
   return { main, links: revised }
 }
 
+/**
+ * 主干和第二末端已各接一个同名供给时，单独挪走一条线可能让主干重新缺货。
+ * 只交换已有彩虹线的来源，保留蓝线和动作次数。按输入顺序试配，整条分支最多再比较一个方案。
+ */
+function swapBranchSupply(base: Candidate, parent: Candidate, entry: Consumer, actions: number, links: ExtraLink[], limit: number) {
+  const { parts } = parent
+  let main = parent.extra
+  let branch = links
+  for (let i = 0; i < links.length; i++) {
+    const edge = links[i]
+    const input = entry.step.inputs[edge.input]
+    const need = input.count * actions
+    const source = parts[edge.producer]
+    const supply = source.step.outputs[edge.output].count * source.actions
+    if (quantityDifference(need, supply) === 0) continue
+    for (let j = 0; j < main.length; j++) {
+      const other = main[j]
+      if (!other.rainbow || other.consumer === edge.producer) continue
+      const dest = parts[other.consumer]
+      const item = dest.step.inputs[other.input]
+      if (item.hrid !== input.hrid) continue
+      const required = item.count * dest.actions
+      const from = parts[other.producer]
+      const available = from.step.outputs[other.output].count * from.actions
+      if (item.price < 0 && quantityDifference(supply, required) < 0) continue
+      if (input.price < 0 && quantityDifference(available, need) < 0) continue
+      const before = Math.min(supply, need) + Math.min(available, required)
+      const after = Math.min(supply, required) + Math.min(available, need)
+      if (quantityDifference(after, before) <= 0) continue
+      // 改接主干可能回供上游或延长路径。第二末端是叶子，不增加供给者的原有深度。
+      const trial = main.slice()
+      trial[j] = { ...other, producer: edge.producer, output: edge.output }
+      if (longestBranch(parts, trial) > limit) continue
+      main = trial
+      if (branch === links) branch = links.slice()
+      branch[i] = { ...edge, producer: other.producer, output: other.output }
+      break
+    }
+  }
+  if (branch !== links) return { main: recalculateTransfers(base, main), links: branch }
+}
+
 /** 第二个末端按两榜各自选优，使用同样的资金、货量、主修占比与利润率限制。 */
 function bestBranches(base: Candidate, shared: SharedCandidate | undefined, branches: ReturnType<typeof indexBranches>, options: SearchOptions): Candidate[] {
   const { parts, totals } = base
@@ -774,6 +816,7 @@ function bestBranches(base: Candidate, shared: SharedCandidate | undefined, bran
         if (parent.totals.missing) continue
         let links: ExtraLink[] | undefined
         let competing = false
+        let canSwap = false
         for (const { index: j, item: other, slots } of otherInputs) {
           if (!slots.length) continue
           const need = other.count * actions
@@ -790,7 +833,10 @@ function bestBranches(base: Candidate, shared: SharedCandidate | undefined, bran
             }
             if (links?.some(e => e.producer === slot.producer && e.output === slot.output)) continue
             if (other.price < 0 && quantityDifference(quantity, need) < 0) continue
-            if (slots.length > 1 && quantity < need) competing = true
+            if (slots.length > 1) {
+              if (quantity < need) competing = true
+              if (parent.extra.length) canSwap = true
+            }
             links ??= []
             links.push({ ...slot, consumer: parts.length, input: j, rainbow: true })
             break
@@ -799,14 +845,24 @@ function bestBranches(base: Candidate, shared: SharedCandidate | undefined, bran
         if (!links && parent === base) continue
         const amounts = parent === base ? next : addBranchStep(parent.totals, entry, actions, product, qty)
         combined.consider(amounts, demand, parent, entry, actions, driver, parent.savedTax + taxSaved, links)
-        // 只在供料有竞争时多比较一种接法。主干让出供给后，原来被抵消的外购量也要恢复。
-        if (!competing) continue
-        const changed = improveBranchSupply(base, parent, entry, actions, driver, links)
-        if (!changed) continue
-        const { main } = changed
-        const external = main === parent ? demand : main === base ? plainSupply.demand : withDemand(main).demand
-        const adjusted = main === parent ? amounts : addBranchStep(main.totals, entry, actions, product, qty)
-        combined.consider(adjusted, external, main, entry, actions, driver, main.savedTax + taxSaved, changed.links)
+        if (!competing && !canSwap) continue
+        // 主干单独让出供给时，原来被抵消的外购量也要恢复。
+        const changed = competing ? improveBranchSupply(base, parent, entry, actions, driver, links) : undefined
+        if (changed) {
+          const { main } = changed
+          const external = main === parent ? demand : main === base ? plainSupply.demand : withDemand(main).demand
+          const adjusted = main === parent ? amounts : addBranchStep(main.totals, entry, actions, product, qty)
+          combined.consider(adjusted, external, main, entry, actions, driver, main.savedTax + taxSaved, changed.links)
+        }
+        // 已有供料时直接试交换。原来没有空闲供料时，从上一步让出的新接法开始试。
+        const before = canSwap ? parent : changed?.main
+        const connected = canSwap ? links : changed?.links
+        if (!before?.extra.length || !connected) continue
+        const swapped = swapBranchSupply(base, before, entry, actions, connected, options.maxPurpleNodes)
+        if (!swapped) continue
+        const { main } = swapped
+        const adjusted = addBranchStep(main.totals, entry, actions, product, qty)
+        combined.consider(adjusted, withDemand(main).demand, main, entry, actions, driver, main.savedTax + taxSaved, swapped.links)
       }
     }
   }
