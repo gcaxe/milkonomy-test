@@ -1,6 +1,8 @@
 import type { Purchase } from "@/pages/multistep/utils/supplies"
+import { createPinia } from "pinia"
 import { expect, it } from "vitest"
-import { planSupplies, purchaseKey } from "@/pages/multistep/utils/supplies"
+import { planSupplies, purchaseKey, purchaseLimits } from "@/pages/multistep/utils/supplies"
+import { useMultistepRecommendStore } from "@/pinia/stores/multistep"
 
 const source = { hrid: "material", level: 0, count: 2, cost: 15e6, missing: false, npc: false }
 const key = purchaseKey("material")
@@ -11,6 +13,29 @@ const purchases = new Map<string, Purchase>([
   [gear, { ...source, level: 10, count: 0.0001, cost: 4e6 }],
   [npc, { ...source, npc: true, count: 4, cost: 1e6 }]
 ])
+
+it("切换或清空起点只移动限购输入框，搜索和体检仍按物品取同一份货量", () => {
+  const store = useMultistepRecommendStore(createPinia())
+  const f = store.filters
+  f.materialLimits.shard = 25
+  f.materialLimits.essence = 0
+  f.start = "shard"
+  expect(store.startLimit).toBe(25)
+  expect(store.otherLimitItems).toEqual(["essence"])
+  f.start = "sunstone"
+  expect(store.startLimit).toBeUndefined()
+  store.startLimit = 52
+  f.start = ""
+  expect(store.otherLimitItems).toEqual(["shard", "essence", "sunstone"])
+  expect(Object.fromEntries(purchaseLimits(f))).toEqual({ shard: 25, essence: 0, sunstone: 52 })
+  f.start = "shard"
+  expect(store.startLimit).toBe(25)
+  store.startLimit = undefined
+  f.start = "essence"
+  expect(store.startLimit).toBe(0)
+  expect(store.otherLimitItems).toEqual(["sunstone"])
+  expect(Object.fromEntries(purchaseLimits(f))).toEqual({ essence: 0, sunstone: 52 })
+})
 
 it("不把历史成交量当库存，精确保留稀少需求，同名装备按等级和来源分开限制", () => {
   const full = planSupplies(purchases, 10, { quantities: {} })

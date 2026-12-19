@@ -113,10 +113,6 @@ function addLimit(hrid: string) {
   f.materialLimits[hrid] = undefined
   filterLimits("")
 }
-function changeStart() {
-  f.startLimit = f.materialLimits[f.start]
-  delete f.materialLimits[f.start]
-}
 const limits = computed(() => purchaseLimits(f))
 const constrained = computed(() => f.capitalM != null || limits.value.length > 0)
 const options = computed(() => ({
@@ -126,8 +122,7 @@ const options = computed(() => ({
   minDaily: f.minDailyM * 1e6,
   capital: f.capitalM == null ? undefined : f.capitalM * 1e6,
   standbyPD: constrained.value && f.standbyM != null ? f.standbyM * 1e6 : undefined,
-  startLimit: f.start ? f.startLimit ?? undefined : undefined,
-  materialLimits: { ...f.materialLimits },
+  materialLimits: Object.fromEntries(limits.value),
   profitRateMin: f.profitRateMin,
   maxPaths: f.pathLimitK * 1000,
   start: f.start || "",
@@ -142,10 +137,15 @@ const options = computed(() => ({
   excludeCharms: f.excludeCharms,
   excludeItems: f.excludeItems.filter(hrid => hrid && hrid !== f.start)
 }))
+const supplyError = computed(() => {
+  if (f.capitalM != null && !(f.capitalM > 0)) return t("可用资金须大于 0，留空不限。")
+  if (store.startLimit != null && !(store.startLimit > 0)) return t("起始物品可购数量须大于 0，留空不限。")
+  return ""
+})
 const valid = computed(() => (!enhancing.value || (Number.isInteger(f.enhanceLevel) && Number.isInteger(f.protectLevel) && f.protectLevel <= f.enhanceLevel))
   && (options.value.standbyPD == null || (Number.isFinite(options.value.standbyPD) && options.value.standbyPD >= 0))
   && limits.value.every(([, count]) => Number.isFinite(count) && count >= 0)
-  && [options.value.capital, options.value.startLimit].every(v => v == null || (Number.isFinite(v) && v > 0))
+  && !supplyError.value && (options.value.capital == null || Number.isFinite(options.value.capital))
   && (f.specialty !== "two" || Number.isFinite(f.minShare))
   && [f.thresholdM, f.maxII, f.maxPurpleNodes, f.minDailyM, f.profitRateMin, f.pathLimitK].every(Number.isFinite))
 const key = computed(() => JSON.stringify([
@@ -285,7 +285,7 @@ async function start() {
       </div>
       <el-form class="fields" label-position="top" :disabled="computing" @submit.prevent="start">
         <el-form-item :label="t('起始物品')">
-          <el-select-v2 v-model="f.start" @change="changeStart" :options="materials" clearable filterable :filter-method="filterMaterials" :placeholder="t('不限，可输入名称或拼音')" @visible-change="filterMaterials('')" />
+          <el-select-v2 v-model="f.start" :options="materials" clearable filterable :filter-method="filterMaterials" :placeholder="t('不限，可输入名称或拼音')" @visible-change="filterMaterials('')" />
         </el-form-item>
         <el-form-item :label="t('目标产物')">
           <el-select-v2 v-model="f.target" :options="targets" clearable filterable :filter-method="filterTargets" :placeholder="t('不限，可输入名称或拼音')" @visible-change="filterTargets('')" />
@@ -317,19 +317,19 @@ async function start() {
           <el-input-number v-model="f.capitalM" :min="0" :controls="false" :placeholder="t('留空不限')" />
         </el-form-item>
         <el-form-item :label="t('起始物品可购数量')">
-          <el-input-number :key="f.start" v-model="f.startLimit" :min="0" :controls="false" :disabled="!f.start" :placeholder="f.start ? t('留空不限') : t('先选起始物品')" />
+          <el-input-number :key="f.start" v-model="store.startLimit" :min="0" :controls="false" :disabled="!f.start" :placeholder="f.start ? t('留空不限') : t('先选起始物品')" />
         </el-form-item>
         <el-form-item :label="t('添加限量原料')">
-          <el-select-v2 :key="Object.keys(f.materialLimits).length" model-value="" :options="limitOptions" filterable :filter-method="filterLimits" :placeholder="t('不限，可输入名称或拼音')" @change="addLimit" @visible-change="filterLimits('')" />
+          <el-select-v2 :key="store.otherLimitItems.length" model-value="" :options="limitOptions" filterable :filter-method="filterLimits" :placeholder="t('不限，可输入名称或拼音')" @change="addLimit" @visible-change="filterLimits('')" />
         </el-form-item>
         <el-form-item v-if="constrained" :label="t('备用项目日利润（M）')">
           <el-input-number v-model="f.standbyM" :min="0" :controls="false" placeholder="0" />
         </el-form-item>
-        <el-form-item v-for="(_, hrid) in f.materialLimits" :key="hrid" class="material-limit" :label="getTrans(game.gameData?.itemDetailMap[hrid]?.name ?? hrid)">
+        <el-form-item v-for="hrid in store.otherLimitItems" :key="hrid" class="material-limit" :label="getTrans(game.gameData?.itemDetailMap[hrid]?.name ?? hrid)">
           <el-input-number v-model="f.materialLimits[hrid]" :min="0" :controls="false" :placeholder="t('可购数量')" />
           <el-button :icon="Delete" plain :aria-label="t('移除限量原料 {0}', [getTrans(game.gameData?.itemDetailMap[hrid]?.name ?? hrid)])" @click="delete f.materialLimits[hrid]" />
         </el-form-item>
-        <div v-if="Object.keys(f.materialLimits).length" class="hint constraint-note">
+        <div v-if="store.otherLimitItems.length" class="hint constraint-note">
           {{ t('限量原料只统计整条路线的外购总量，含茶和催化剂。留空不限，填 0 仍可自制。') }}
         </div>
         <div v-if="constrained" class="hint constraint-note">
@@ -362,7 +362,7 @@ async function start() {
           {{ t('开始计算') }}
         </el-button>
         <span v-if="!ready" class="hint">{{ t('正在加载游戏数据与行情') }}</span>
-        <span v-else-if="!valid" class="hint">{{ t('请补全搜索条件') }}</span>
+        <span v-else-if="!valid" class="hint" role="status">{{ supplyError || t('请补全搜索条件') }}</span>
         <span v-else-if="stats" class="hint" role="status">
           {{ computing ? t('计算中') : t('计算用时') }} {{ (computing ? elapsed : run?.elapsed ?? 0).toFixed(1) }}s
           · {{ t('已搜索') }} {{ stats.searched.toLocaleString() }}
