@@ -9,6 +9,7 @@ import { computed, ref, toRaw } from "vue"
 import { COIN_HRID } from "@/pinia/stores/game"
 import { getTradableItemOptions } from "../utils/items"
 import { decodePlanCode, encodePlanCode } from "../utils/planCode"
+import { planImportMessage } from "../utils/planImportError"
 import CustomPriceDialog from "./CustomPriceDialog.vue"
 import PlanItemSelect from "./PlanItemSelect.vue"
 
@@ -59,7 +60,7 @@ async function onLoadCode() {
     props.graph.loadRecipe(plan)
   } catch (e) {
     console.error(e)
-    ElMessage.error(t("配方码无效，请检查后重试"))
+    ElMessage.error(t(planImportMessage(e)))
   } finally {
     codeBusy.value = false
   }
