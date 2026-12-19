@@ -568,6 +568,44 @@ it("按各末端产物分组区分副产物去向，忽略调价、顺序、平�
   expect(selectRoutes([multi, other], "products")).toEqual([multi, other])
 })
 
+it("末端分组与完整产物键一致，区分强化等级、重复分支和同名起点成品", async () => {
+  const { post } = await searchRoutes([step("mid", ["raw"], 10), step("goal", ["mid"], 100)], options)
+  const row = post[0]
+  const branch = (name: string) => ({ ...row.route[0], step: step(name, ["mid"], 10) })
+  const a = branch("a")
+  const b = branch("b")
+  const empty = branch("drop")
+  empty.step.outputs[0].main = false
+  function enhanced(enhanceLevel: number) {
+    const [root, ...upstream] = row.route
+    const enhance = { enhanceLevel, protectLevel: 5, protectionHrid: "mirror" }
+    return { ...row, route: [{ ...root, step: { ...root.step, enhance } }, ...upstream] }
+  }
+  const rows = [
+    row,
+    { ...row },
+    enhanced(9),
+    enhanced(10),
+    enhanced(9),
+    { ...row, route: [...row.route, empty] },
+    { ...row, route: [...row.route, a] },
+    { ...row, route: [...row.route, a, b] },
+    { ...row, route: [...row.route, b, a] },
+    { ...row, route: [...row.route, a, a] },
+    { ...row, startItem: "a,b", finalItem: "c" },
+    { ...row, startItem: "a", finalItem: "b,c" }
+  ]
+  for (const group of ["ends", "products"] as const) {
+    const keys = rows.map(r => group === "ends" ? JSON.stringify([r.startItem, r.finalItem]) : routeProductsKey(r))
+    const expected = rows.filter((_, i) => keys.indexOf(keys[i]) === i)
+    expect(expected).toHaveLength(group === "ends" ? 3 : 9)
+    const actual = selectRoutes(rows, group)
+    expect(actual).toHaveLength(expected.length)
+    actual.forEach((r, i) => expect(r).toBe(expected[i]))
+    expect(selectRoutes(rows, group, (_, i) => i > 0, 1)[0]).toBe(rows[1])
+  }
+})
+
 it("受限日利润与单做末步分别计算工时，原料缺货会反转满负荷结论", async () => {
   const mid = step("mid", ["raw"], 60)
   const end = step("end", ["mid"], 100)
