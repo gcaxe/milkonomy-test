@@ -702,6 +702,8 @@ export default {
   "搜索上限（千条）": "Limit (thousand routes)",
   "取消搜索": "Cancel search",
   "请补全搜索条件": "Fill in all search settings",
+  "可用资金须大于 0，留空不限。": "Enter a budget greater than 0 or leave it blank for no limit.",
+  "起始物品可购数量须大于 0，留空不限。": "Enter a starting item quantity greater than 0 or leave it blank for no limit.",
   "正在加载游戏数据与行情": "Loading game and market data",
   "条件或行情已变化，请重新计算": "Settings or market data changed. Run the search again.",
   "已到搜索上限，可能还有未搜索的路线。": "Search limit reached. Other routes may exist.",

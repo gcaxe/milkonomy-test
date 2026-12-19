@@ -3,7 +3,7 @@ import type { searchChains } from "@/pages/multistep/utils/recommend"
 import type { SearchSkill } from "@/pages/multistep/utils/routeSearch"
 import type { SupplyLimits } from "@/pages/multistep/utils/supplies"
 import { defineStore } from "pinia"
-import { reactive, shallowRef } from "vue"
+import { computed, reactive, shallowRef } from "vue"
 
 export const EXCLUDE_KEY = "multistep-recommend-exclude-items"
 
@@ -33,7 +33,6 @@ export const useMultistepRecommendStore = defineStore("multistep-recommend", () 
     minShare: 0,
     capitalM: undefined as number | undefined,
     standbyM: undefined as number | undefined,
-    startLimit: undefined as number | undefined,
     materialLimits: {} as Record<string, number | undefined>,
     enhanceLevel: 10,
     protectLevel: 7,
@@ -51,9 +50,19 @@ export const useMultistepRecommendStore = defineStore("multistep-recommend", () 
     excludeCharms: true,
     excludeItems: loadExcludeItems()
   })
+  // 限购数量跟随物品。切换起点时只移动输入框，保留原物品的外购上限。
+  const startLimit = computed({
+    get: () => filters.start ? filters.materialLimits[filters.start] : undefined,
+    set(value: number | undefined) {
+      if (!filters.start) return
+      if (value == null) delete filters.materialLimits[filters.start]
+      else filters.materialLimits[filters.start] = value
+    }
+  })
+  const otherLimitItems = computed(() => Object.keys(filters.materialLimits).filter(hrid => hrid !== filters.start))
   const run = shallowRef<SearchRun>()
   // 只在本次页面会话中共用，不计入搜索条件，也不写入分享码。
   const backgroundSearch = shallowRef(false)
   const checkupPlan = shallowRef<{ plan: MultistepPlan, limits: SupplyLimits }>()
-  return { filters, run, checkupPlan, backgroundSearch }
+  return { filters, startLimit, otherLimitItems, run, checkupPlan, backgroundSearch }
 })
