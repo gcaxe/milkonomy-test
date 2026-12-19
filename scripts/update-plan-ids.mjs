@@ -64,6 +64,14 @@ for (const main of Object.keys(data.itemDetailMap).sort()) {
   if (alchemy.decomposeItems) addAlchemy("decompose", "decomposition", items(alchemy.decomposeItems))
   if (alchemy.transmuteDropTable) addAlchemy("transmute", "transmutation", items(alchemy.transmuteDropTable))
 }
+
+// 强化以本体和强化材料为固定引脚，保留自动金币所在的位置。
+// 目标等级、起保等级与保护物品随每条路线保存，不为每种组合重复分配编号。
+for (const main of Object.keys(data.itemDetailMap).sort()) {
+  const costs = data.itemDetailMap[main].enhancementCosts
+  if (costs?.length) addRecipe(main, "/actions/enhancing/enhance", [main, ...items(costs)], [main])
+}
+
 if (added) writeFileSync(table, `${JSON.stringify(ids, null, 2)}\n`)
 console.log(`新增 ${added}，共 ${Object.keys(ids).length} 个配方编号`)
 if (recipes.length > initial) {

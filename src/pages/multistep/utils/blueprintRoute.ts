@@ -26,14 +26,20 @@ export function blueprintRoute(nodes: GraphNode[], wires: CompactPlan["w"]) {
       if (node.sellMode === "sell") mode = "post"
       continue
     }
-    const { funcClass, mainItemHrid, actionHrid, catalystRank } = node
-    if (!funcClass || funcClass === "C" || !mainItemHrid || !actionHrid || catalystRank == null) return
+    const { funcClass, mainItemHrid, catalystRank, enhanceLevel, protectLevel, protectionHrid } = node
+    const actionHrid = funcClass === "C" ? "/actions/enhancing/enhance" : node.actionHrid
+    if (!funcClass || !mainItemHrid || !actionHrid || catalystRank == null) return
+    let enhance
+    if (funcClass === "C") {
+      if (enhanceLevel == null || protectLevel == null || !protectionHrid) return
+      enhance = { enhanceLevel, protectLevel, protectionHrid }
+    }
     index.set(i, graph.route.length)
     graph.route.push({
       consumer: -1,
       input: -1,
       output: -1,
-      step: { funcClass, mainItemHrid, actionHrid, catalystRank, inputs: [], outputs: [] }
+      step: { funcClass, mainItemHrid, actionHrid, catalystRank, enhance, inputs: [], outputs: [] }
     })
   }
 
@@ -64,8 +70,11 @@ export function blueprintRoute(nodes: GraphNode[], wires: CompactPlan["w"]) {
     }
   }
   for (const { step } of graph.route) {
-    for (const pin of step.inputs) {
-      if (!pin) return
+    for (let i = 0; i < step.inputs.length; i++) {
+      if (step.inputs[i]) continue
+      // 强化的自动金币没有连线。先标记空位，稍后须与固定配方中金币的位置完全吻合。
+      if (!step.enhance) return
+      step.inputs[i] = { hrid: "", auto: true }
     }
     for (const pin of step.outputs) {
       if (!pin) return

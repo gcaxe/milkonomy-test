@@ -218,10 +218,9 @@ export async function encodePlanCode(plan: MultistepPlan): Promise<string> {
 }
 
 export async function encodeRouteCode(graph: PlanGraph, mode: TaxMode): Promise<string> {
-  // 强化沿用完整格式。
   const [{ writeRoute }, table] = await Promise.all([
     import("./shortPlan"),
-    graph.route.some(n => n.step.enhance) ? undefined : loadRecipeTable("encode")
+    loadRecipeTable("encode")
   ])
   const recipes = table?.recipeCodes(graph)
   return `${recipes ? RECIPE_PREFIX : PREFIX}${writeRoute(graph, mode, recipes)}#`

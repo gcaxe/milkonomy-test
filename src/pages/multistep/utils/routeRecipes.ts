@@ -19,14 +19,43 @@ function indexByItem() {
   return index
 }
 
+type Enhancement = NonNullable<Step["enhance"]>
+const enhanceAction = "/actions/enhancing/enhance"
+
+function validEnhancement({ enhanceLevel, protectLevel, protectionHrid }: Enhancement) {
+  return Number.isInteger(enhanceLevel) && Number.isInteger(protectLevel)
+    && enhanceLevel <= 20 && protectLevel >= 2 && protectLevel <= enhanceLevel
+    && protectionHrid.startsWith("/items/") && idOf(protectionHrid) > 0
+}
+
+function enhancementInputs(inputs: number[], enhance: Enhancement) {
+  const pins: Step["inputs"] = inputs.map((id) => {
+    const hrid = hridOf(id)
+    return { hrid, auto: hrid === "/items/coin" }
+  })
+  if (enhance.protectLevel < enhance.enhanceLevel) pins.push({ hrid: enhance.protectionHrid })
+  return pins
+}
+
 function matches(step: Step, [, action, inputs, outputs, catalysts]: Recipe) {
-  if (idOf(step.actionHrid) !== action || step.funcClass !== (catalysts ? "B" : "A")) return false
+  if (idOf(step.actionHrid) !== action) return false
   const rank = step.catalystRank
   if (rank && !catalysts) return false
   if (outputs.length !== step.outputs.length || outputs.some((id, i) => idOf(step.outputs[i].hrid) !== id)) return false
-  // 只省略末尾自动消耗的茶。新材料、空位、同名产物的数量和顺序都不能猜。
+  // 末尾自动消耗的茶和金币不生成节点。保护材料前的金币空位则必须与编号表一致。
   let count = step.inputs.length
   while (count && step.inputs[count - 1].auto) count--
+  if (step.actionHrid === enhanceAction) {
+    if (step.funcClass !== "C" || !step.enhance || !validEnhancement(step.enhance)) return false
+    const expected = enhancementInputs(inputs, step.enhance)
+    if (count > expected.length) return false
+    return expected.every((pin, i) => {
+      const actual = step.inputs[i]
+      if (pin.auto) return i >= count || (actual.auto && (!actual.hrid || actual.hrid === pin.hrid))
+      return i < count && !actual.auto && actual.hrid === pin.hrid
+    })
+  }
+  if (step.enhance || step.funcClass !== (catalysts ? "B" : "A")) return false
   if (count !== inputs.length + Number(!!rank)) return false
   for (let i = 0; i < count; i++) {
     const id = i < inputs.length ? inputs[i] : catalysts?.[rank - 1]
@@ -35,7 +64,7 @@ function matches(step: Step, [, action, inputs, outputs, catalysts]: Recipe) {
   return true
 }
 
-/** 全部动作均完全匹配才写 03。强化和未收录的配方仍由 02 逐个记录实际引脚。 */
+/** 全部动作与固定引脚匹配才写 03 或 04，未收录的配方仍由 02 逐个记录实际引脚。 */
 export function recipeCodes(graph: PlanGraph) {
   byItem ??= indexByItem()
   const codes: number[] = []
@@ -53,12 +82,18 @@ export function readRecipe(reader: PlanReader): Step {
   const catalystRank = code % 3 as 0 | 1 | 2
   if (catalystRank && !catalysts) throw new Error("配方不支持催化剂")
   const pin = (id: number) => ({ hrid: hridOf(id) })
-  const materials = inputs.map(pin)
+  const actionHrid = hridOf(action)
+  const enhance = actionHrid === enhanceAction
+    ? { enhanceLevel: reader.uint(20), protectLevel: reader.uint(20), protectionHrid: reader.id() }
+    : undefined
+  if (enhance && !validEnhancement(enhance)) throw new Error("强化设置无效")
+  const materials = enhance ? enhancementInputs(inputs, enhance) : inputs.map(pin)
   if (catalystRank && catalysts) materials.push(pin(catalysts[catalystRank - 1]))
   return {
-    funcClass: catalysts ? "B" : "A",
+    funcClass: enhance ? "C" : catalysts ? "B" : "A",
     mainItemHrid: hridOf(main),
-    actionHrid: hridOf(action),
+    actionHrid,
+    enhance,
     catalystRank,
     inputs: materials,
     outputs: outputs.map(pin)
