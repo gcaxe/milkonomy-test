@@ -6,7 +6,7 @@ import type { TaxMode } from "./routeSearch"
  * 配方码（如炉石卡组码）：配方与「数字+字母」字符串双向映射。
  *  - 有效字符只含 0-9a-zA-Z；
  *  - 以 # 结束，# 之后的内容为玩家自加注释（加载时忽略）；
- *  - 新版以 02 开头，使用永久物品和动作编号；仍可读取旧版 deflate-raw + Base62。
+ *  - 03 引用固定搜索配方，02 逐项记录物品与动作，仍可读取旧版 deflate-raw + Base62。
  *
  * 紧凑结构：
  *  - h/a：hrid / actionHrid 字符串表（最占体积的重复部分只存一次）；
@@ -186,6 +186,22 @@ async function inflateRaw(bytes: Uint8Array): Promise<string> {
 
 // 旧编码把整个压缩结果视为非零大整数，不会带前导 0，保留 0 作为版本标记。
 const PREFIX = "02"
+const RECIPE_PREFIX = "03"
+
+// 生成两榜分享码时共用一次加载。失败后本页继续生成 02，避免每次展开都重试。
+// 收到 03 码则必须取表，允许网络恢复后重新导入，成功后也恢复 03 导出。
+let tableUnavailable = false
+async function loadRecipeTable(purpose: "encode" | "decode") {
+  if (tableUnavailable && purpose === "encode") return
+  try {
+    const table = await import("./routeRecipes")
+    tableUnavailable = false
+    return table
+  } catch (error) {
+    tableUnavailable = true
+    if (purpose === "decode") throw error
+  }
+}
 
 export async function encodePlanCode(plan: MultistepPlan): Promise<string> {
   const { writeBlueprint } = await import("./shortPlan")
@@ -193,8 +209,13 @@ export async function encodePlanCode(plan: MultistepPlan): Promise<string> {
 }
 
 export async function encodeRouteCode(graph: PlanGraph, mode: TaxMode): Promise<string> {
-  const { writeRoute } = await import("./shortPlan")
-  return `${PREFIX}${writeRoute(graph, mode)}#`
+  // 强化沿用完整格式。
+  const [{ writeRoute }, table] = await Promise.all([
+    import("./shortPlan"),
+    graph.route.some(n => n.step.enhance) ? undefined : loadRecipeTable("encode")
+  ])
+  const recipes = table?.recipeCodes(graph)
+  return `${recipes ? RECIPE_PREFIX : PREFIX}${writeRoute(graph, mode, recipes)}#`
 }
 
 /** 解析配方码：忽略 # 后的注释；返回可交给「读取配方」加载的配方 */
@@ -202,9 +223,13 @@ export async function decodePlanCode(code: string): Promise<MultistepPlan> {
   const body = code.trim().split("#")[0] ?? ""
   if (!body) throw new Error("配方码为空")
   if (body.startsWith("0")) {
-    if (!body.startsWith(PREFIX)) throw new Error("未知配方码版本")
-    const { readShortPlan } = await import("./shortPlan")
-    const plan = readShortPlan(body.slice(PREFIX.length))
+    const indexed = body.startsWith(RECIPE_PREFIX)
+    if (!indexed && !body.startsWith(PREFIX)) throw new Error("未知配方码版本")
+    const [{ readShortPlan }, recipes] = await Promise.all([
+      import("./shortPlan"),
+      indexed ? loadRecipeTable("decode") : undefined
+    ])
+    const plan = readShortPlan(body.slice(PREFIX.length), recipes?.readRecipe)
     return "nodes" in plan ? plan : _hydratePlan(plan)
   }
   const bytes = _fromBase62(body)

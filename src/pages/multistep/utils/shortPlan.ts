@@ -98,27 +98,35 @@ const classes = ["A", "B", "C"] as const
  * 搜索结果只记录动作、实际引脚及动作之间的连线。用同一个 buildPlan 还原红蓝绿节点。
  * 固化输入输出的顺序和物品，避免新版游戏数据重新排序后同一连线接到其他产物。
  */
-export function writeRoute(graph: PlanGraph, mode: TaxMode) {
+type PlanStep = PlanGraph["route"][number]["step"]
+
+function writeStep(out: PlanWriter, step: PlanStep) {
+  out.uint(classes.indexOf(step.funcClass) * 3 + step.catalystRank)
+  out.id(step.mainItemHrid)
+  if (step.enhance) {
+    out.uint(step.enhance.enhanceLevel)
+    out.uint(step.enhance.protectLevel)
+    out.id(step.enhance.protectionHrid)
+  } else {
+    out.id(step.actionHrid)
+  }
+  // 自动消耗的茶不生成节点。强化材料中的金币可能在两个引脚之间，保留空位。
+  let length = step.inputs.length
+  while (length && step.inputs[length - 1].auto) length--
+  out.uint(length)
+  for (let i = 0; i < length; i++) out.id(step.inputs[i].auto ? "" : step.inputs[i].hrid)
+  out.uint(step.outputs.length)
+  for (const item of step.outputs) out.id(item.hrid)
+}
+
+export function writeRoute(graph: PlanGraph, mode: TaxMode, recipes?: number[]) {
   const out = new PlanWriter()
-  out.uint(mode === "pre" ? 1 : 2)
+  // 使用不同的类型值，复制时即使只改错版本前缀，也不会按另一种格式误读。
+  out.uint((mode === "pre" ? 1 : 2) + (recipes ? 2 : 0))
   out.uint(graph.route.length)
-  for (const { step, consumer, input, output } of graph.route) {
-    out.uint(classes.indexOf(step.funcClass) * 3 + step.catalystRank)
-    out.id(step.mainItemHrid)
-    if (step.enhance) {
-      out.uint(step.enhance.enhanceLevel)
-      out.uint(step.enhance.protectLevel)
-      out.id(step.enhance.protectionHrid)
-    } else {
-      out.id(step.actionHrid)
-    }
-    // 自动消耗的茶不生成节点。强化材料中的金币可能在两个引脚之间，保留空位。
-    let length = step.inputs.length
-    while (length && step.inputs[length - 1].auto) length--
-    out.uint(length)
-    for (let i = 0; i < length; i++) out.id(step.inputs[i].auto ? "" : step.inputs[i].hrid)
-    out.uint(step.outputs.length)
-    for (const item of step.outputs) out.id(item.hrid)
+  for (const [index, { step, consumer, input, output }] of graph.route.entries()) {
+    if (recipes) out.uint(recipes[index])
+    else writeStep(out, step)
     out.uint(consumer + 1)
     if (consumer >= 0) {
       out.uint(input)
@@ -135,25 +143,30 @@ export function writeRoute(graph: PlanGraph, mode: TaxMode) {
   return out.finish()
 }
 
-function readRoute(reader: PlanReader): PlanGraph {
+function readStep(reader: PlanReader): PlanStep {
+  const kind = reader.uint(8)
+  const funcClass = classes[Math.floor(kind / 3)]
+  const catalystRank = kind % 3 as 0 | 1 | 2
+  const mainItemHrid = reader.id()
+  const enhance = funcClass === "C"
+    ? { enhanceLevel: reader.uint(), protectLevel: reader.uint(), protectionHrid: reader.id() }
+    : undefined
+  const actionHrid = enhance ? "/actions/enhancing/enhance" : reader.id()
+  const inputs = reader.list(() => {
+    const hrid = reader.id()
+    return { hrid, auto: !hrid }
+  })
+  const outputs = reader.list(() => ({ hrid: reader.id() }))
+  return { funcClass, mainItemHrid, actionHrid, catalystRank, enhance, inputs, outputs }
+}
+
+function readRoute(reader: PlanReader, read: typeof readStep): PlanGraph {
   const route = reader.list<PlanGraph["route"][number]>((i) => {
-    const kind = reader.uint(8)
-    const funcClass = classes[Math.floor(kind / 3)]
-    const catalystRank = kind % 3 as 0 | 1 | 2
-    const mainItemHrid = reader.id()
-    const enhance = funcClass === "C"
-      ? { enhanceLevel: reader.uint(), protectLevel: reader.uint(), protectionHrid: reader.id() }
-      : undefined
-    const actionHrid = enhance ? "/actions/enhancing/enhance" : reader.id()
-    const inputs = reader.list(() => {
-      const hrid = reader.id()
-      return { hrid, auto: !hrid }
-    })
-    const outputs = reader.list(() => ({ hrid: reader.id() }))
+    const step = read(reader)
     const consumer = reader.uint(i) - 1
     const input = consumer < 0 ? -1 : reader.uint()
-    const output = consumer < 0 ? -1 : reader.uint(outputs.length - 1)
-    return { step: { funcClass, mainItemHrid, actionHrid, catalystRank, enhance, inputs, outputs }, consumer, input, output }
+    const output = consumer < 0 ? -1 : reader.uint(step.outputs.length - 1)
+    return { step, consumer, input, output }
   })
   const extra = reader.list(() => {
     const packed = reader.uint(route.length * 2 - 1)
@@ -166,10 +179,11 @@ function readRoute(reader: PlanReader): PlanGraph {
   return { route, extra }
 }
 
-export function readShortPlan(body: string) {
+export function readShortPlan(body: string, readRecipe?: typeof readStep) {
   const reader = new PlanReader(body)
-  const kind = reader.uint(2)
-  const result = kind === 0 ? readBlueprint(reader) : buildPlan(readRoute(reader), kind === 1 ? "pre" : "post")
+  const kind = reader.uint(readRecipe ? 4 : 2)
+  if (readRecipe && kind < 3) throw new Error("配方码版本不符")
+  const result = kind === 0 ? readBlueprint(reader) : buildPlan(readRoute(reader, readRecipe ?? readStep), kind % 2 ? "pre" : "post")
   reader.end()
   return result
 }
