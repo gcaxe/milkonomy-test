@@ -10,6 +10,66 @@ const { locale, t } = useI18n()
     <h2 class="changelog-header">
       {{ t("更新日志") }}<PolokikiBadge />
     </h2>
+    <!-- ================== v2.9.0 ================== -->
+    <details open>
+      <summary style="cursor:pointer;font-weight:bold;font-size:18px;margin:16px 0 8px">
+        v2.9.0 — 2026-12-23
+      </summary>
+      <div style="padding-left:16px">
+        <template v-if="locale !== 'en'">
+          <p><strong>一、多步配方搜索</strong></p>
+          <ul>
+            <li>一次搜索生成税前、税后两榜。分组时，两榜分别保留每组日利润最高的路线。切榜保留本轮结果和报价，还可展开「未入榜原因」查看哪些条件筛掉了路线。</li>
+            <li>按当前装配选择「单项专精」「主修与辅修」或「三造加强化」。主辅修可设置主修最低工时占比，强化可指定目标等级和起保等级。</li>
+            <li>单做亏损的中间步骤也可能让整条路线更赚钱。试试从「太阳石」搜到「星光碎片」，将「允许低于分界线的步数」设为 1 或更高，看看把贤者之石制成碎片再转化是否划算。</li>
+            <li>勾选「搜索副产物分支与共用原料」，可指定第二个目标产物，按各末端产物分组。多条分支需要同一种原料时，搜索会尝试互换供料来源。链内自用部分不收市场税。</li>
+          </ul>
+          <p><strong>二、资金和货量有限时怎么选</strong></p>
+          <ul>
+            <li>填入可用资金和各原料可购数量，按能做的工时比较日利润。限购只算外购量。例如将海盗精华可购数量填 0，仍可分解海盗精炼碎片，再把产出的精华点金。</li>
+            <li>「比单做末步 / 天」显示同样限制下整条路线与只做最后一步的日利润差。填入备用项目日利润后，剩余工时也会折算成收益。资金按一次备料、当天不回款估算。</li>
+          </ul>
+          <p><strong>三、配方分享和路线体检</strong></p>
+          <ul>
+            <li>搜索结果、强化路线和配平后的蓝图支持短码。旧码仍可读取，粘贴时可保留空格和换行，半角或全角井号后都能写注释。</li>
+            <li>从榜单进入体检会带入资金和限购条件。点击「模拟整批收益」，查看亏损概率，以及利润落在期望值上下 1、2、3 个标准差内的概率。</li>
+            <li>设定目标达标率，估算利润落在指定区间且货量够用所需的备料资金。还可要求 24 小时内完工。模拟只计算主项目，按固定报价估算，未计行情波动和成交等待时间。</li>
+          </ul>
+          <p><strong>四、性能与操作</strong></p>
+          <ul>
+            <li>减少两榜分组和筛选时的重复计算。手机上可点按查看分支产物，横向滚动时仍可操作配方码。</li>
+            <li>「CPU 后台搜索」默认关闭。开启后使用一个后台线程，可随时取消。搜索上限不变，额外占用内存，小范围搜索可能更慢。</li>
+          </ul>
+        </template>
+        <template v-else>
+          <p><strong>1. Multi-step recipe search</strong></p>
+          <ul>
+            <li>One search builds both rankings. Each group shows the route with the highest daily profit for that tax setting. Switching rankings keeps your results and prices. Expand “Why routes were excluded” to see which filters ruled them out.</li>
+            <li>Use your current gear with One skill, Primary + secondary, or Craft and enhance. Set a minimum share of time for your primary skill, or choose the target enhancement level and when to start using protection.</li>
+            <li>A step that loses money on its own can still improve a route. Try searching from Sunstone to Star Fragment. Set “Max. steps below cutoff” to 1 or higher to include routes that craft and then transmute Crushed Philosopher’s Stone.</li>
+            <li>Enable byproduct branches and shared materials to specify a second target and group routes by their final products. When branches need the same material, the search tries swapping suppliers. Materials used within the route incur no market tax.</li>
+          </ul>
+          <p><strong>2. Choosing a route on a budget</strong></p>
+          <ul>
+            <li>Enter your budget and purchase limits to rank routes by profit over the hours you can afford to run. Only purchases count toward a limit. For example, a limit of zero on Pirate Essence still lets you decompose Pirate Refinement Shards and coinify the resulting essence.</li>
+            <li>“vs. solo / day” compares the full route with running just the last step under the same limits. Enter an alternative project's daily profit to account for spare hours. The estimate assumes you buy supplies up front and reinvest no proceeds that day.</li>
+          </ul>
+          <p><strong>3. Sharing and route checkups</strong></p>
+          <ul>
+            <li>Search results, enhancement routes and balanced blueprints support shorter codes. Older codes still work. You can paste codes with spaces and line breaks, and add a comment after # or ＃.</li>
+            <li>Open a checkup from the rankings to carry over your budget and purchase limits. Simulate a batch to estimate the chance of a loss and how often profit falls within one, two or three standard deviations of the mean.</li>
+            <li>Set a target probability to estimate the budget needed to have enough supplies and finish within the chosen profit range. You can also require completion within 24 hours. The simulation covers only the main project and assumes fixed prices and no trading delays.</li>
+          </ul>
+          <p><strong>4. Performance and controls</strong></p>
+          <ul>
+            <li>Grouping and filtering reuse calculations. On mobile, tap to see branch products and access recipe code controls even after scrolling sideways.</li>
+            <li>Background CPU search is off by default. It uses one worker and can be cancelled. The search limit stays the same. It uses extra memory and may be slower for small searches.</li>
+          </ul>
+        </template>
+      </div>
+    </details>
+
+    <hr>
     <!-- ================== v2.8.7 ================== -->
     <details open>
       <summary style="cursor:pointer;font-weight:bold;font-size:18px;margin:16px 0 8px">
