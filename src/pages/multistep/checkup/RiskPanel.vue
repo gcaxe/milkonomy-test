@@ -78,12 +78,15 @@ async function run() {
 
 const checks = computed(() => {
   const s = simulation.value
-  if (!s || !target.value || !tolerance.value) return []
   const capital = props.limits.capitalM == null ? Infinity : props.limits.capitalM * 1e6
-  const bands = [1, 2, 3].map(k => ({ name: `±${k}σ`, width: k * s.sigma }))
-  bands.push({ name: `±${tolerance.value}%`, width: Math.abs(s.mean) * tolerance.value / 100 })
   const maxHours = sameDay.value ? 24 : Infinity
-  return bands.map(b => ({ name: b.name, ...intervalCheck(s, b.width, target.value / 100, capital, maxHours) }))
+  // 先展示可选区间，模拟完成后才计算覆盖率和达标资金。未模拟和零收益分开显示。
+  return [1, 2, 3, null].map((k) => {
+    const name = k == null ? `±${tolerance.value}%` : `±${k}σ`
+    if (!s || !target.value || !tolerance.value) return { name, stats: null }
+    const width = k == null ? Math.abs(s.mean) * tolerance.value / 100 : k * s.sigma
+    return { name, stats: intervalCheck(s, width, target.value / 100, capital, maxHours) }
+  })
 })
 const summary = computed(() => {
   const s = simulation.value
@@ -131,98 +134,96 @@ const summary = computed(() => {
       <p v-if="error" class="warning">
         {{ error }}
       </p>
-      <template v-if="simulation && summary">
-        <div class="metrics">
-          <div>{{ t('整批期望利润') }}<strong>{{ money(simulation.mean) }}</strong></div>
-          <div>{{ t('利润标准差 σ') }}<strong>{{ money(simulation.sigma) }}</strong></div>
-          <div>{{ t('利润方差（M²）') }}<strong>{{ Number((simulation.variance / 1e12).toPrecision(4)) }}</strong></div>
-          <div>{{ t('整批亏损概率') }}<strong class="warning">{{ percent(summary.loss) }}</strong></div>
-          <div>{{ t('平均备料费') }}<strong>{{ money(simulation.meanCash) }}</strong></div>
-          <div>{{ t('平均工时') }}<strong>{{ Number(simulation.meanHours.toPrecision(4)) }} h</strong></div>
-        </div>
-        <div class="line">
-          <span>{{ t('利润中间 95%') }} <b>{{ money(summary.low) }} ～ {{ money(summary.high) }}</b></span>
-          <span>{{ t('货量够用') }} <b>{{ percent(summary.stocked) }}</b></span>
-          <span>{{ t('一天内做完') }} <b>{{ percent(summary.day) }}</b></span>
-        </div>
-        <div class="line controls">
-          <label>{{ t('目标达标率（%）') }}
-            <el-input-number v-model="target" :min="1" :max="99.9" :precision="1" :value-on-clear="90" controls-position="right" />
-          </label>
-          <label>{{ t('相对误差（±%）') }}
-            <el-input-number v-model="tolerance" :min="0.1" :precision="1" :value-on-clear="20" controls-position="right" />
-          </label>
-          <el-checkbox v-model="sameDay">
-            {{ t('达标须在 24 小时内做完') }}
-          </el-checkbox>
-        </div>
-        <p class="note">
-          {{ t('达标要求利润在区间内、货量够用且备料费不超预算。当前达标率沿用上方资金，留空视为不限。') }}
-          <span v-if="sameDay">{{ t('超时批次计为未达标。区间覆盖率仍只看利润。') }}</span>
-        </p>
-        <div class="bands">
-          <section v-for="c in checks" :key="c.name" class="band">
-            <strong>{{ c.name }}</strong>
-            <div>{{ money(c.lower) }} ～ {{ money(c.upper) }}</div>
-            <div class="pair">
-              {{ t('区间覆盖率') }}<b>{{ percent(c.coverage) }}</b>
-            </div>
-            <el-progress :percentage="100 * c.coverage" :show-text="false" />
-            <div class="pair">
-              {{ t('当前达标率') }}<b>{{ percent(c.current) }}</b>
-            </div>
-            <div class="fund">
-              {{ t('估算所需资金') }}
-              <strong>{{ c.required != null ? c.required.toLocaleString() : t('目标未达到') }}</strong>
-            </div>
-            <template v-if="c.checked">
-              <div class="pair">
-                {{ t('复验达标率') }}
-                <b :class="{ warning: !c.checked.met }">{{ percent(c.checked.rate) }}</b>
-              </div>
-              <small>95% CI · {{ c.checked.range.map(v => percent(v)).join(' ～ ') }}</small>
-            </template>
-            <small v-else>{{ t('估算样本中，即使资金不限也只有 {0} 达标。', [percent(c.ceiling)]) }}</small>
-            <details v-if="c.current < 1" class="failures">
-              <summary>{{ t('当前未达标原因') }}</summary>
-              <small>{{ t('复验共 {0} 批，按下列顺序每批只计首个原因。', [simulation.validation.length.toLocaleString()]) }}</small>
-              <div class="pair">
-                {{ t('利润超出区间') }}<b>{{ c.failures.outside.toLocaleString() }}</b>
-              </div>
-              <div class="pair">
-                {{ t('货量不足') }}<b>{{ c.failures.shortage.toLocaleString() }}</b>
-              </div>
-              <div v-if="sameDay" class="pair">
-                {{ t('超过 24 小时') }}<b>{{ c.failures.overtime.toLocaleString() }}</b>
-              </div>
-              <div class="pair">
-                {{ t('备料费超预算') }}<b>{{ c.failures.overBudget.toLocaleString() }}</b>
-              </div>
-            </details>
-          </section>
-        </div>
-        <p class="note">
-          {{ t('增加投入不一定提高 ±kσ 覆盖率。比较批量时，可看利润偏离期望绝对值的比例。') }}
-        </p>
-        <details>
-          <summary>{{ t('各步未开工概率与方差贡献') }}</summary>
-          <div v-for="(step, i) in result.steps" :key="step.funcId" class="line detail">
-            <b>{{ label(step.mainHrid) }} · {{ step.actionLabel }}</b>
-            <span>{{ t('未开工') }} {{ percent(simulation.idle[i]) }}</span>
-            <span>{{ t('方差贡献') }} {{ simulation.variance ? percent(simulation.contribution[i] / simulation.variance) : '—' }}</span>
-          </div>
-          <p class="note">
-            {{ t('按各步对外净收支与总利润的协方差分摊。负值表示抵消部分波动，内部转移不重复计价。') }}
-          </p>
-        </details>
-      </template>
-      <details class="note">
-        <summary>{{ t('模拟方法与限制') }}</summary>
-        <p>{{ t('先模拟 1 万批估算均值、样本方差和达标资金，再用另 1 万批复验。95% CI 只表示复验比例的抽样误差。极稀有事件可能未抽到。') }}</p>
-        <p>{{ t('转化主产物互斥，同物返还继续做，成功才扣催化剂。精华、稀有掉落、整次节料及双倍产出分别独立判定。强化按逐级成功、祝福和保护回退模拟。') }}</p>
-        <p>{{ t('按当前价和蓝图出售方式计价，备料资金按总外购支出估算，允许按需补货，不滚动回款。工时与茶按平均效率折算，未计余料价值、价格波动和切换损耗。') }}</p>
-      </details>
     </template>
+    <div class="metrics">
+      <div>{{ t('整批期望利润') }}<strong>{{ simulation ? money(simulation.mean) : '—' }}</strong></div>
+      <div>{{ t('利润标准差 σ') }}<strong>{{ simulation ? money(simulation.sigma) : '—' }}</strong></div>
+      <div>{{ t('利润方差（M²）') }}<strong>{{ simulation ? Number((simulation.variance / 1e12).toPrecision(4)) : '—' }}</strong></div>
+      <div>{{ t('整批亏损概率') }}<strong :class="{ warning: summary && summary.loss > 0 }">{{ summary ? percent(summary.loss) : '—' }}</strong></div>
+      <div>{{ t('平均备料费') }}<strong>{{ simulation ? money(simulation.meanCash) : '—' }}</strong></div>
+      <div>{{ t('平均工时') }}<strong>{{ simulation ? `${Number(simulation.meanHours.toPrecision(4))} h` : '—' }}</strong></div>
+    </div>
+    <div class="line">
+      <span>{{ t('利润中间 95%') }} <b>{{ summary ? `${money(summary.low)} ～ ${money(summary.high)}` : '—' }}</b></span>
+      <span>{{ t('货量够用') }} <b>{{ summary ? percent(summary.stocked) : '—' }}</b></span>
+      <span>{{ t('一天内做完') }} <b>{{ summary ? percent(summary.day) : '—' }}</b></span>
+    </div>
+    <div class="line controls">
+      <label>{{ t('目标达标率（%）') }}
+        <el-input-number v-model="target" :min="1" :max="99.9" :precision="1" :value-on-clear="90" controls-position="right" />
+      </label>
+      <label>{{ t('相对误差（±%）') }}
+        <el-input-number v-model="tolerance" :min="0.1" :precision="1" :value-on-clear="20" controls-position="right" />
+      </label>
+      <el-checkbox v-model="sameDay">
+        {{ t('达标须在 24 小时内做完') }}
+      </el-checkbox>
+    </div>
+    <p class="note">
+      {{ t('达标要求利润在区间内、货量够用且备料费不超预算。当前达标率沿用上方资金，留空视为不限。') }}
+      <span v-if="sameDay">{{ t('超时批次计为未达标。区间覆盖率仍只看利润。') }}</span>
+    </p>
+    <div class="bands">
+      <section v-for="{ name, stats: c } in checks" :key="name" class="band">
+        <strong>{{ name }}</strong>
+        <div>{{ c ? `${money(c.lower)} ～ ${money(c.upper)}` : '—' }}</div>
+        <div class="pair">
+          {{ t('区间覆盖率') }}<b>{{ c ? percent(c.coverage) : '—' }}</b>
+        </div>
+        <el-progress v-if="c" :percentage="100 * c.coverage" :show-text="false" />
+        <div class="pair">
+          {{ t('当前达标率') }}<b>{{ c ? percent(c.current) : '—' }}</b>
+        </div>
+        <div class="fund">
+          {{ t('估算所需资金') }}
+          <strong>{{ c ? (c.required != null ? c.required.toLocaleString() : t('目标未达到')) : '—' }}</strong>
+        </div>
+        <small v-if="c && !c.checked">{{ t('估算样本中，即使资金不限也只有 {0} 达标。', [percent(c.ceiling)]) }}</small>
+        <template v-else>
+          <div class="pair">
+            {{ t('复验达标率') }}
+            <b :class="{ warning: c?.checked && !c.checked.met }">{{ c?.checked ? percent(c.checked.rate) : '—' }}</b>
+          </div>
+          <small>95% CI · {{ c?.checked ? c.checked.range.map(v => percent(v)).join(' ～ ') : '—' }}</small>
+        </template>
+        <details v-if="c && simulation && c.current < 1" class="failures">
+          <summary>{{ t('当前未达标原因') }}</summary>
+          <small>{{ t('复验共 {0} 批，按下列顺序每批只计首个原因。', [simulation.validation.length.toLocaleString()]) }}</small>
+          <div class="pair">
+            {{ t('利润超出区间') }}<b>{{ c.failures.outside.toLocaleString() }}</b>
+          </div>
+          <div class="pair">
+            {{ t('货量不足') }}<b>{{ c.failures.shortage.toLocaleString() }}</b>
+          </div>
+          <div v-if="sameDay" class="pair">
+            {{ t('超过 24 小时') }}<b>{{ c.failures.overtime.toLocaleString() }}</b>
+          </div>
+          <div class="pair">
+            {{ t('备料费超预算') }}<b>{{ c.failures.overBudget.toLocaleString() }}</b>
+          </div>
+        </details>
+      </section>
+    </div>
+    <p class="note">
+      {{ t('增加投入不一定提高 ±kσ 覆盖率。比较批量时，可看利润偏离期望绝对值的比例。') }}
+    </p>
+    <details open>
+      <summary>{{ t('各步未开工概率与方差贡献') }}</summary>
+      <div v-for="(step, i) in result.steps" :key="step.funcId" class="line detail">
+        <b>{{ label(step.mainHrid) }} · {{ step.actionLabel }}</b>
+        <span>{{ t('未开工') }} {{ simulation ? percent(simulation.idle[i]) : '—' }}</span>
+        <span>{{ t('方差贡献') }} {{ simulation?.variance ? percent(simulation.contribution[i] / simulation.variance) : '—' }}</span>
+      </div>
+      <p class="note">
+        {{ t('按各步对外净收支与总利润的协方差分摊。负值表示抵消部分波动，内部转移不重复计价。') }}
+      </p>
+    </details>
+    <details class="note">
+      <summary>{{ t('模拟方法与限制') }}</summary>
+      <p>{{ t('先模拟 1 万批估算均值、样本方差和达标资金，再用另 1 万批复验。95% CI 只表示复验比例的抽样误差。极稀有事件可能未抽到。') }}</p>
+      <p>{{ t('转化主产物互斥，同物返还继续做，成功才扣催化剂。精华、稀有掉落、整次节料及双倍产出分别独立判定。强化按逐级成功、祝福和保护回退模拟。') }}</p>
+      <p>{{ t('按当前价和蓝图出售方式计价，备料资金按总外购支出估算，允许按需补货，不滚动回款。工时与茶按平均效率折算，未计余料价值、价格波动和切换损耗。') }}</p>
+    </details>
   </el-card>
 </template>
 
