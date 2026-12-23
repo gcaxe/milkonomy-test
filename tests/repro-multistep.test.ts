@@ -154,6 +154,10 @@ it("端到端配平：三造得到+0 → 强化+10 → 出售（含自定义价�
   expect(matCost).toBeLessThan(500_000_000)
   // 用时占比明细包含强化行
   expect(r1.steps.some(s => s.funcId === "enh-1")).toBe(true)
+  const { attributePlan } = await import("@/pages/multistep/checkup/planAttribution")
+  const attribution = attributePlan({ nodes, wires }, r1)
+  expect(attribution.rows[0].attribution?.output?.level).toBe(10)
+  expect(attribution.total?.base).toBeCloseTo(r1.dailyProfit!, 2)
   // 材料红节点数量被回写（阴森精华 = 18 × 期望次数）
   const sinister = nodes.find(n => n.id === "red-2")
   expect(sinister.count).toBeGreaterThan(0)
@@ -164,6 +168,9 @@ it("端到端配平：三造得到+0 → 强化+10 → 出售（含自定义价�
   const r2 = balanceAndMutate(backpackNodes, wires, rows)
   expect(r2.startItemCost).toBeCloseTo(r1.startItemCost * 0.96, 0)
   expect(r2.purchases.has(`${gear}@0`)).toBe(false)
+  const backpack = attributePlan({ nodes: backpackNodes, wires }, r2).total!
+  expect(backpack.base).toBeCloseTo(r1.dailyProfit!, 2)
+  expect(backpack.difference).toBeCloseTo(r2.dailyProfit! - r1.dailyProfit!, 2)
   expect([...r2.purchases.values()].reduce((sum, p) => sum + p.cost, 0)).toBeCloseTo(r2.totalCost - r2.startItemCost, 2)
   expect([...r2.purchases.values()].some(p => p.hrid.endsWith("_tea") && p.cost > 0)).toBe(true)
   console.log(`[背包] 本体成本 ${r1.startItemCost.toFixed(0)} -> ${r2.startItemCost.toFixed(0)}（×0.96）`)
@@ -172,6 +179,9 @@ it("端到端配平：三造得到+0 → 强化+10 → 出售（含自定义价�
   const keepNodes = structuredClone(nodes)
   keepNodes.find((n: any) => n.id === "green-1").sellMode = "keep"
   const r3 = balanceAndMutate(keepNodes, wires, rows)
+  const kept = attributePlan({ nodes: keepNodes, wires }, r3).total!
+  expect(kept.retainedTax).toBeCloseTo(r3.dailyProfit! - r1.dailyProfit!, 2)
+  expect(kept.difference).toBe(0)
   const sellLeaf = r1.nodeInfo.get("green-1")!
   const keepLeaf = r3.nodeInfo.get("green-1")!
   expect(keepLeaf.afterTaxIncome).toBeCloseTo(keepLeaf.preTaxIncome!, 3)
@@ -185,6 +195,9 @@ it("端到端配平：三造得到+0 → 强化+10 → 出售（含自定义价�
   const r4 = balanceAndMutate(structuredClone(nodes), wires, rows)
   console.log(`[无挂单] noListing=${r4.noListing}（精炼混沌连枷+0 快照无卖单）`)
   expect(r4.noListing).toBe(true)
+  const missing = attributePlan({ nodes, wires }, r4)
+  expect(missing.total).toBeNull()
+  expect(missing.rows[0].missing).toContainEqual({ hrid: gear, level: 0, side: "ask" })
 }, 600000)
 
 it("精炼披风等不可交易产物的三造配方可用（task05-1）", async () => {
@@ -777,7 +790,21 @@ it("4% 税：紫催太阳石→制造贤者之石碎片→紫催转化，按 10 
   const { plan, result } = evaluateMatch(row, "post")
   expect(row.profitPD).toBeCloseTo(result.dailyProfit!, 2)
   expect(result.steps.find(s => s.funcId === "f1")!.standaloneDailyProfit).toBeLessThan(0)
+  const { attributePlan } = await import("@/pages/multistep/checkup/planAttribution")
+  const { rows, total } = attributePlan(plan, result)
+  const middle = rows.find(r => r.funcId === "f1")!.attribution!
+  expect(middle.base).toBeLessThan(0)
+  expect(middle.input?.hrid).toBe("/items/philosophers_stone")
+  expect(middle.output?.hrid).toBe("/items/crushed_philosophers_stone")
+  expect(middle.inputGain).toBeGreaterThan(0)
+  expect(middle.outputGain).toBeGreaterThan(0)
+  expect(total!.adjusted + total!.otherLinks).toBeCloseTo(row.profitPD, 2)
   expect(result.steps.reduce((sum, s) => sum + s.chainContributionDaily!, 0)).toBeCloseTo(row.profitPD, 2)
+  const beforeTax = evaluateMatch(row, "pre")
+  const retained = attributePlan(beforeTax.plan, beforeTax.result).total!
+  expect(retained.retainedTax).toBeCloseTo(result.tax * 86400e9 / result.totalTime, 2)
+  expect(retained.adjusted).toBeCloseTo(total!.adjusted, 2)
+  expect(retained.difference).toBe(0)
   const outputs = dailyOutputs(plan, result)
   expect(outputs.slice(0, 2).map(r => r.hrid)).toEqual(["/items/mirror_of_protection", "/items/star_fragment"])
   expect(outputs.filter(r => r.hrid === "/items/star_fragment")).toHaveLength(1)
@@ -801,6 +828,10 @@ it("4% 税：紫催太阳石→制造贤者之石碎片→紫催转化，按 10 
   plan.rows[0].count *= 137
   const larger = balanceAndMutate(plan.nodes, plan.wires, plan.rows)
   expect(larger.dailyProfit).toBeCloseTo(result.dailyProfit!, 2)
+  const scaled = attributePlan(plan, larger)
+  expect(scaled.total!.adjusted).toBeCloseTo(total!.adjusted, 2)
+  expect(scaled.total!.inputGain).toBeCloseTo(total!.inputGain, 2)
+  expect(scaled.total!.outputGain).toBeCloseTo(total!.outputGain, 2)
   for (const s of result.steps) {
     expect(larger.steps.find(n => n.funcId === s.funcId)!.standaloneDailyProfit).toBeCloseTo(s.standaloneDailyProfit!, 2)
   }
@@ -852,6 +883,11 @@ it("副产物分支和彩虹共用从搜索到配方码再到蓝图配平的利�
       expect([...result.purchases.values()].reduce((sum, item) => sum + item.cost, 0)).toBeCloseTo(result.totalCost, 5)
       expect(result.dailyProfit).toBeCloseTo(row.profitPD, 2)
       expect(result.steps.reduce((sum, s) => sum + s.chainContributionDaily!, 0)).toBeCloseTo(row.profitPD, 2)
+      const { attributePlan } = await import("@/pages/multistep/checkup/planAttribution")
+      const { total } = attributePlan(decoded, result)
+      expect(total!.base).toBeCloseTo(economics.separate!, 2)
+      expect(total!.inputGain + total!.outputGain + total!.otherLinks).toBeCloseTo(economics.spread! + economics.savedTax, 2)
+      expect(total!.difference).toBe(0)
     }
   } finally {
     priceStore.deletePrice({ hrid: target })
@@ -874,7 +910,7 @@ it("主修炼金允许少量制作工时，纯炼金和 100% 主修可排除制�
 }, 60000)
 
 it("单修炼金可找到两种催化剂分解海盗精炼碎片，再点金海盗精华，且点金收入免税", async () => {
-  await boot()
+  const { game } = await boot()
   const { searchChains, evaluateMatch } = await import("@/pages/multistep/utils/recommend")
   const { dailyOutputs } = await import("@/pages/multistep/utils/outputs")
   const { post } = await searchChains({ ...searchDefaults, start: "/items/pirate_refinement_shard", target: "/items/coin", primary: "alchemy", maxII: 2, maxPaths: 500, maxPurpleNodes: 2 })
@@ -896,6 +932,27 @@ it("单修炼金可找到两种催化剂分解海盗精炼碎片，再点金海�
     const { compareProcessing, searchRoutes } = await import("@/pages/multistep/utils/routeSearch")
     const compare = compareProcessing(row, "post")
     expect(compare.direct).toBeCloseTo(result.steps.find(step => step.funcId === "f0")!.standaloneDailyProfit!, 2)
+    const { attributePlan } = await import("@/pages/multistep/checkup/planAttribution")
+    const { rows, total } = attributePlan(plan, result)
+    expect(rows.find(r => r.funcId === "f0")!.attribution?.output?.hrid).toBe("/items/coin")
+    expect(total!.base).toBeCloseTo(compare.separate!, 2)
+    expect(total!.outputGain).toBeCloseTo(compare.savedTax, 2)
+    expect(total!.inputGain).toBeCloseTo(compare.spread!, 2)
+    expect(total!.adjusted).toBeCloseTo(result.dailyProfit!, 2)
+    // 改变整链外购和出售的报价设置，单做基准与内供价值仍按左买右卖计算。
+    const { PriceStatus } = await import("@/pinia/stores/game")
+    const previous = { buyStatus: game.buyStatus, sellStatus: game.sellStatus }
+    try {
+      game.$patch({ buyStatus: PriceStatus.BID, sellStatus: PriceStatus.ASK })
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const flipped = attributePlan(plan, result).total!
+      expect(flipped.base).toBeCloseTo(total!.base, 2)
+      expect(flipped.inputGain).toBeCloseTo(total!.inputGain, 2)
+      expect(flipped.outputGain).toBeCloseTo(total!.outputGain, 2)
+    } finally {
+      game.$patch(previous)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
     expect(compare.difference).toBeCloseTo(row.profitPD - compare.direct!, 2)
     expect(compare.separate! + compare.spread! + compare.savedTax).toBeCloseTo(row.profitPD, 2)
     const limited = await searchRoutes(row.route.map(n => n.step), {
