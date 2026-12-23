@@ -21,6 +21,7 @@ import { planImportMessage } from "../utils/planImportError"
 import { loadRecipes } from "../utils/planStore"
 import { planSupplies, withStandby } from "../utils/supplies"
 import RiskPanel from "./RiskPanel.vue"
+import { estimateDailyVolume } from "./volume"
 
 // 触发 player store 初始化（buffs/装备/等级），配平计算与多步蓝图同源
 const player = usePlayerStore()
@@ -220,34 +221,18 @@ interface LeafRow {
   perBatch: number
   perDay: number
   volumeDay: number | null
-  volumeSource: "history" | "current" | "none"
-  volumeHours: number
+  volumeSamples: number
   coverage: number | null
   revenueDay: number
 }
 
-/** 优先用近 24h 成交量历史（均值 ×24）；历史不足时退回 1h×24。 */
-function volumeInfo(hrid: string, level: number): { day: number | null, source: "history" | "current" | "none", hours: number } {
-  const key = `${hrid}@${level}`
-  const now = gameStore.marketData?.timestamp ?? 0
-  const entries = (gameStore.volHistory ?? [])
-    .filter(e => e.ts > now - 86400 && e.ts <= now && e.v?.[key] >= 0)
-    .slice(-24)
-  if (entries.length >= 3) {
-    const sum = entries.reduce((acc, e) => acc + e.v[key], 0)
-    return { day: (sum / entries.length) * 24, source: "history", hours: entries.length }
-  }
-  const current = getPriceOf(hrid, level).vol
-  if (typeof current === "number" && current >= 0) {
-    return { day: current * 24, source: "current", hours: 1 }
-  }
-  return { day: null, source: "none", hours: 0 }
+function volumeInfo(hrid: string, level: number) {
+  return estimateDailyVolume(gameStore.volHistory, gameStore.marketData?.timestamp ?? 0, `${hrid}@${level}`, getPriceOf(hrid, level).vol)
 }
 
-function volumeSourceText(row: Pick<LeafRow, "volumeSource" | "volumeHours">) {
-  if (row.volumeSource === "history") return t("近{0}h均值", [String(row.volumeHours)])
-  if (row.volumeSource === "current") return t("1h×24")
-  return "—"
+function volumeSourceText(samples: number) {
+  if (samples === 0) return "—"
+  return samples === 1 ? t("1h × 24") : t("{0} 条均值 × 24", [samples])
 }
 
 const leafRows = computed<LeafRow[]>(() => {
@@ -261,8 +246,7 @@ const leafRows = computed<LeafRow[]>(() => {
       ...output,
       name: itemName(hrid),
       volumeDay: volume.day,
-      volumeSource: volume.source,
-      volumeHours: volume.hours,
+      volumeSamples: volume.samples,
       coverage: keep || !volume.day ? null : perDay / volume.day
     }
   })
@@ -275,8 +259,7 @@ const shoppingRows = computed(() => supply.value.items.map((item) => {
   return {
     ...item,
     volumeDay: volume?.day,
-    volumeSource: volume?.source ?? "none",
-    volumeHours: volume?.hours ?? 0,
+    volumeSamples: volume?.samples ?? 0,
     bottleneck: supply.value.limiting.includes(item.key)
   }
 }))
@@ -507,7 +490,7 @@ function leafTagText(row: LeafRow) {
           <el-table-column :label="t('估算日成交量')" min-width="160" align="right">
             <template #default="{ row }">
               <span :class="{ negative: row.volumeDay != null && row.volumeDay < row.perDay }">{{ number(row.volumeDay) }}</span>
-              <small v-if="row.volumeDay != null"> · {{ volumeSourceText(row) }}</small>
+              <small v-if="row.volumeDay != null"> · {{ volumeSourceText(row.volumeSamples) }}</small>
             </template>
           </el-table-column>
           <el-table-column :label="t('可购数量')" min-width="150" align="right">
@@ -526,6 +509,7 @@ function leafTagText(row: LeafRow) {
           </el-table-column>
         </el-table>
         <p class="footnote">
+          {{ t('同一物品和强化等级，近 24 小时有至少 3 条记录时取小时均值乘 24，否则用最近可用的单小时成交量乘 24。缺失不算零成交。') }}
           {{ t('只统计外购、茶和金币，背包原料不占采购预算。成交量仅供参考，填写可购数量才会限制工时。') }}
         </p>
         <p class="footnote">
@@ -707,7 +691,7 @@ function leafTagText(row: LeafRow) {
         <template #header>
           <div class="card-head">
             <span>{{ t('最终叶子与产能') }}</span>
-            <span class="hint">{{ t('优先用近 24h 成交量历史求日均×24；历史不足时退回 1h×24；覆盖率高说明理论日利润会被成交量卡住') }}</span>
+            <span class="hint">{{ t('同一物品和强化等级，近 24 小时有至少 3 条记录时取小时均值乘 24，否则用最近可用的单小时成交量乘 24。缺失不算零成交。') }}</span>
           </div>
         </template>
         <el-table :data="leafRows" size="small" style="width: 100%">
@@ -732,12 +716,12 @@ function leafTagText(row: LeafRow) {
               {{ number(row.perDay, 1) }}
             </template>
           </el-table-column>
-          <el-table-column :label="t('数据口径')" align="center" min-width="110">
+          <el-table-column :label="t('成交量样本')" align="center" min-width="140">
             <template #default="{ row }">
-              {{ volumeSourceText(row) }}
+              {{ volumeSourceText(row.volumeSamples) }}
             </template>
           </el-table-column>
-          <el-table-column :label="t('日成交量（近24h优先）')" align="right" min-width="150">
+          <el-table-column :label="t('估算日成交量')" align="right" min-width="150">
             <template #default="{ row }">
               {{ row.volumeDay == null ? '—' : number(row.volumeDay, 0) }}
             </template>
