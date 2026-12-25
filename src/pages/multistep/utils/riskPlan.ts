@@ -3,13 +3,13 @@ import type { BalanceResult } from "./balance"
 import type { Outcome, Random, Roll } from "./riskSampling"
 import type { SupplyLimits } from "./supplies"
 import { getActionDetailOf, getGameDataApi, getItemDetailOf } from "@/common/apis/game"
-import { getBuffOf, getEnhanceSuccessRatio } from "@/common/apis/player"
+import { getBuffOf, getEnhanceSuccessRatio, getTalismanStatOf } from "@/common/apis/player"
 import { SELL_TAX_FACTOR } from "@/common/constants/market"
 import { COIN_HRID, PriceStatus, useGameStore } from "@/pinia/stores/game"
 import { buildNodeRecipe, multistepPrice, pinIndexOf } from "./balance"
-import { getFuncOutputPins, getNpcPriceOf, resolveEnhanceRecipe } from "./recipes"
+import { getFuncOutputPins, getNpcPriceOf, prosperityOf, resolveEnhanceRecipe } from "./recipes"
 import { prepareEnhancement } from "./riskEnhance"
-import { prepareRoll } from "./riskSampling"
+import { binomial, prepareRoll } from "./riskSampling"
 import { purchaseKey } from "./supplies"
 
 type Recipe = NonNullable<ReturnType<typeof buildNodeRecipe>>
@@ -25,7 +25,11 @@ function actionRoll(node: GraphNode, recipe: Recipe, level: number): Roll {
   const pins = getFuncOutputPins(node, level, calc)
   const main: Amounts = []
   for (const [i, o] of outputs.entries()) {
-    if (pins[i].mundane) {
+    if (i >= pins.length && o.hrid === COIN_HRID) {
+      // 招财每次独立判定。首页用期望金币，整批模拟用完整的一次奖励。
+      const probability = getTalismanStatOf("Prosperity")
+      groups.push([{ probability, amounts: [[offset + i, o.count / probability]] }])
+    } else if (pins[i].mundane) {
       // 炼金计算器已将这类条目的数量除以成功率。精华和稀有物品在失败时也能掉落。
       groups.push([{ probability: o.rate, amounts: [[offset + i, o.count * successRate]] }])
     } else {
@@ -33,27 +37,34 @@ function actionRoll(node: GraphNode, recipe: Recipe, level: number): Roll {
     }
   }
   if (node.funcClass === "B") {
-    const catalyst: Amounts = []
-    if (node.catalystRank) {
-      const slot = recipe.inputEntryIdx[1]
-      fixed[slot] = 0
-      catalyst.push([slot, 1])
+    const catalyst = node.catalystRank ? recipe.inputEntryIdx[1] : -1
+    const keep = getTalismanStatOf("Conservation")
+    if (catalyst >= 0) fixed[catalyst] = 0
+    // 节用只在成功事件内判定。催化剂也能作驱动输入，必须保留与产物的联合分布。
+    const events: Outcome[] = []
+    function success(probability: number, amounts: Amounts) {
+      if (catalyst < 0) {
+        events.push({ probability, amounts })
+        return
+      }
+      if (keep) events.push({ probability: probability * keep, amounts })
+      events.push({ probability: probability * (1 - keep), amounts: [[catalyst, 1], ...amounts] })
     }
     if (node.actionHrid?.endsWith("/transmute")) {
       const bulk = calc.item.alchemyDetail.bulkMultiplier
       fixed[0] = 0
-      const events: Outcome[] = [{ probability: 1 - successRate, amounts: [[0, bulk]] }]
+      events.push({ probability: 1 - successRate, amounts: [[0, bulk]] })
       for (const [slot, count] of main) {
         const output = outputs[slot - offset]
-        const amounts: Amounts = [...catalyst]
-        // 同物返还继续转化。仍付手续费、计入成功并消耗催化剂，不再出售一次。
+        const amounts: Amounts = []
+        // 同物返还继续转化，仍付手续费并判定节用。
         if (output.hrid !== node.mainItemHrid) amounts.push([0, bulk], [slot, count])
-        events.push({ probability: successRate * output.rate, amounts })
+        success(successRate * output.rate, amounts)
       }
-      groups.push(events)
     } else {
-      groups.push([{ probability: successRate, amounts: [...main, ...catalyst] }])
+      success(successRate, main)
     }
+    groups.push(events)
   } else {
     const action = getActionDetailOf(node.actionHrid!)
     const artisan = getBuffOf(calc.action, "Artisan") || 0
@@ -86,6 +97,7 @@ function enhanceRoll(node: GraphNode, recipe: Recipe, slot: number) {
   if (slot !== 0 && slot !== recipe.inputs.length) throw new Error("graph")
   const { actions, protects, inputs } = resolveEnhanceRecipe(node)
   const protectedSlot = protects > 0 ? inputs.length - 1 : -1
+  const consume = 1 - getTalismanStatOf("Conservation")
   const ratio = getEnhanceSuccessRatio(getItemDetailOf(node.mainItemHrid!))
   const rates = getGameDataApi().enhancementLevelSuccessRateTable.slice(0, node.enhanceLevel).map(p => p * (1 + ratio))
   const enhance = prepareEnhancement(rates, getBuffOf("enhancing", "Blessed"), node.protectLevel!)
@@ -94,7 +106,7 @@ function enhanceRoll(node: GraphNode, recipe: Recipe, slot: number) {
     const trial = enhance(items, random)
     const amounts = recipe.inputs.map((input, i) => {
       if (i === 0) return items
-      if (i === protectedSlot) return trial.protects
+      if (i === protectedSlot) return binomial(trial.protects, consume, random)
       return input.count * trial.actions / actions
     })
     amounts.push(items)
@@ -143,6 +155,9 @@ export function prepareRisk(plan: MultistepPlan, result: BalanceResult, limits: 
     const recipe = buildNodeRecipe(func, level)
     if (!recipe) throw new Error("graph")
     const { inputs, calc } = recipe
+    if (prosperityOf(calc)) {
+      sales.push({ step, slot: inputs.length + recipe.outputs.length - 1, price: 1 })
+    }
     const wired = new Set<number>()
     for (const wire of plan.wires) {
       const incoming = wire.toPinId.startsWith(`${funcId}:`)

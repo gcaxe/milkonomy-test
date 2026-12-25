@@ -4,7 +4,7 @@ import { SELL_TAX_FACTOR } from "@/common/constants/market"
 import { COIN_HRID } from "@/pinia/stores/game"
 import { balanceAndMutate, multistepPrice } from "./balance"
 import { buildPlan } from "./planGraph"
-import { buildMultistepCalculator, findProducingActionOf, getAlchemyActionOptionsOf, getFuncOutputPins, getProtectionOptionsOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB } from "./recipes"
+import { buildMultistepCalculator, findProducingActionOf, getAlchemyActionOptionsOf, getFuncOutputPins, getProtectionOptionsOf, prosperityOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB } from "./recipes"
 import { searchRoutes } from "./routeSearch"
 import { searchInWorker } from "./searchWorker"
 import { purchaseLimits } from "./supplies"
@@ -48,7 +48,7 @@ function prepareStep(action: Action, pins: { hrid: string }[]): Step | null {
       main: !pin.mundane
     }
   })
-  return { ...action, inputs, outputs, time, hiddenCost }
+  return { ...action, inputs, outputs, time, hiddenCost, prosperityCoin: prosperityOf(calc) }
 }
 
 /** 强化仅用作末步。限购的保护材料可能缩短工时，继续比较到第一种不限量的材料。 */

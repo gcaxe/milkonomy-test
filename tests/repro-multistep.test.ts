@@ -1273,3 +1273,68 @@ it("观察者之眼的放大镜与星光碎片双末端交换转化催化剂，�
     expect(row.hours).toBeCloseTo(24 * purchases.fraction, 8)
   }
 }, 60000)
+
+it("旧转化码插入新掉落时按物品恢复连线，保留税前与税后卖法，重复读取不会加倍", async () => {
+  await boot()
+  const { resolveRecipeB } = await import("@/pages/multistep/utils/recipes")
+  const { encodeRouteCode, decodePlanCode } = await import("@/pages/multistep/utils/planCode")
+  const { upgradeTransmuteOutputs } = await import("@/pages/multistep/utils/transmuteUpgrade")
+  const updated = {
+    holy_milk: "eternal_milk", holy_cheese: "eternal_cheese",
+    arcane_log: "ancient_log", arcane_lumber: "ancient_lumber",
+    radiant_fiber: "ethereal_fiber", radiant_fabric: "ethereal_fabric",
+    umbral_hide: "dragon_hide", umbral_leather: "dragon_leather"
+  }
+  for (const [material, added] of Object.entries(updated)) {
+    const mainItemHrid = `/items/${material}`
+    const recipe = resolveRecipeB(mainItemHrid, "transmute", 1)
+    const before = recipe.outputs.filter(h => h !== `/items/${added}`)
+    expect(before.length).toBe(recipe.outputs.length - 1)
+    const step = {
+      funcClass: "B" as const, mainItemHrid, actionHrid: "/actions/alchemy/transmute", catalystRank: 1 as const,
+      inputs: recipe.inputs, outputs: before.map(hrid => ({ hrid }))
+    }
+    for (const mode of ["pre", "post"] as const) {
+      const code = await encodeRouteCode({ route: [{ step, consumer: -1, input: -1, output: -1 }], extra: [] }, mode)
+      expect(code.startsWith("03")).toBe(true)
+      const plan = await decodePlanCode(code)
+      const id = plan.nodes.find(n => n.kind === "func")!.id
+      upgradeTransmuteOutputs(plan)
+      upgradeTransmuteOutputs(plan)
+      expect(plan.nodes.filter(n => n.varKind === "green")).toHaveLength(recipe.outputs.length)
+      recipe.outputs.forEach((hrid, i) => {
+        const wire = plan.wires.find(w => w.fromPinId === `${id}:out:${i || "main"}`)!
+        const target = plan.nodes.find(n => wire.toPinId === `${n.id}:in:main`)
+        expect(target).toMatchObject({ hrid, sellMode: mode === "pre" ? "keep" : "sell" })
+      })
+    }
+  }
+}, 60000)
+
+it("生活符石的招财金币计入太阳石两榜，搜索码与蓝图重算一致", async () => {
+  await boot()
+  const { nextTick } = await import("vue")
+  const { usePlayerStore, defaultActionConfig } = await import("@/pinia/stores/player")
+  const { searchChains } = await import("@/pages/multistep/utils/recommend")
+  const player = usePlayerStore()
+  const previous = player.config
+  const config: import("@/pinia/stores/player").ActionConfig = defaultActionConfig("符石测试", "#409eff")
+  config.specialEquimentMap.set("belt", { type: "belt", hrid: "/items/talisman_belt", enhanceLevel: 0 })
+  config.talismans = [{ type: "skilling", modifiers: [{ hrid: "/talisman_modifiers/prosperity", grade: 3 }] }]
+  try {
+    player.config = config
+    await nextTick()
+    const results = await searchChains({
+      ...searchDefaults, start: "/items/sunstone", target: "/items/star_fragment",
+      primary: "alchemy", secondary: "crafting", maxII: 2, maxPaths: 500, maxPurpleNodes: 3
+    })
+    for (const mode of ["pre", "post"] as const) {
+      const row = results[mode].find(m => m.route.length === 3 && m.route[1].step.actionHrid === "/actions/crafting/crushed_philosophers_stone")!
+      expect(row.route[1].step.prosperityCoin).toBeGreaterThan(0)
+      await checkRouteCode(row, mode)
+    }
+  } finally {
+    player.config = previous
+    await nextTick()
+  }
+}, 60000)

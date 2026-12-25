@@ -15,6 +15,9 @@ it("编号表覆盖全部物品和动作，历史编号不可重排或复用", (
   const original = entries.slice(0, 1717).map(([name]) => name)
   expect(createHash("sha256").update(original.join("\n")).digest("hex"))
     .toBe("ec0e5bb116b2f823250f19bace400237fad84c9968f3bc9c87449c8f5928647d")
+  const updated = entries.slice(0, 1822).map(([name]) => name)
+  expect(createHash("sha256").update(updated.join("\n")).digest("hex"))
+    .toBe("04d0799dc5f37be7f292d9d3a8dbb0fc24220aad5d33aae008a93b704b191349")
   const hrids = [...Object.keys(data.itemDetailMap), ...Object.keys(data.actionDetailMap)]
   expect(hrids.filter(id => !Object.hasOwn(ids, id))).toEqual([])
   const out = new PlanWriter()
@@ -125,6 +128,8 @@ it("校验通过但编号或版本未知时提示刷新，损坏的短码仍提�
 
 it("搜索配方只能追加，退役编号不能被重排或复用", () => {
   const recipes = JSON.parse(readFileSync("src/pages/multistep/utils/planRecipes.json", "utf8"))
+  expect(createHash("sha256").update(JSON.stringify(recipes.slice(0, 3634))).digest("hex"))
+    .toBe("180a839fb9e3d6831cff564436af39ce3ac73cee2872515114de1304d12f3f8a")
   expect(createHash("sha256").update(JSON.stringify(recipes.slice(0, 3444))).digest("hex"))
     .toBe("e3984775a2421beec27293292f954e4f940a1642be04bbd362dcd77d5e6a96f4")
   expect(createHash("sha256").update(JSON.stringify(recipes.slice(0, 2912))).digest("hex"))

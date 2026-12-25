@@ -18,6 +18,63 @@ export interface GameData {
   personalBuffTypeDetailMap?: Record<string, PersonalBuffDetail>
   achievementTierDetailMap: Record<AchievementTierType, AchievementTierDetail>
   chatIconDetailMap?: Record<string, ChatIconDetail>
+  // 符石系统（4 张表）：2026-12 之前的 data.json 里没有，所以都是可选
+  talismanTypeDetailMap?: Record<string, TalismanTypeDetail>
+  talismanModifierDetailMap?: Record<string, TalismanModifierDetail>
+  talismanIconDetailMap?: Record<string, TalismanIconDetail>
+  talismanInfo?: TalismanInfo
+}
+export interface TalismanTypeDetail {
+  hrid: string
+  name: string
+  defaultIconHrid: string
+  sortIndex: number
+}
+export interface TalismanIconDetail {
+  hrid: string
+  talismanTypeHrid: string
+  skillHrid: string
+  sortIndex: number
+}
+export interface TalismanModifierDetail {
+  hrid: string
+  name: string
+  talismanTypeHrid: string
+  groupHrid: string
+  scopeHrid: string
+  targetHrid: string
+  /** 词条对应的属性名（生活词条都是一条，如 MilkingEfficiency） */
+  keys: string[]
+  isPercent: boolean
+  /** G1–G6 各等级的数值；百分比词条是小数（0.02 = 2%） */
+  gradeValues: number[]
+  weight: number
+  sortIndex: number
+}
+/** 符石的特殊词条（丰饶 / 招财 / 振奋 / 节用 / 顿悟）：同时只生效等级最高的一条，按期望值计入 */
+export type TalismanSpecialStat = "Abundance" | "Prosperity" | "Invigoration" | "Conservation" | "Epiphany"
+export interface TalismanInfo {
+  maxGrade: number
+  maxModifierCount: number
+  maxSlotCount: number
+  maxCountPerCharacter: number
+  maxGroupNumber: number
+  focusWeight: number
+  focusPickLimit: number
+  createInputItemHrid: string
+  lockInputItemHrid: string
+  /** key = 加完后的词条数（"2" / "3" / "4"） */
+  addModifierInputMap: Record<string, Item>
+  /** key = 灵珠 hrid */
+  rerollInputMap: Record<string, TalismanRerollInput>
+}
+export interface TalismanRerollInput {
+  modeHrid: string
+  gradeCap: number
+  lineCount: number
+  minUnlockedCount: number
+  shiftDownChance: number
+  shiftUpChance: number
 }
 export interface ChatIconDetail {
   hrid: string
@@ -161,8 +218,8 @@ export interface AlchemyDetail {
 
 // #region Equipment
 
-type NoncombatStatsKey = "Speed" | "Efficiency" | "Success" | "RareFind" | "EssenceFind" | "Experience" | "Level" | "Artisan" | "Gourmet" | "Blessed" | "Gathering" | "Processing"
-type NoncombatStatsProp = `${Action | "skilling"}${NoncombatStatsKey}` | "drinkConcentration"
+type NoncombatStatsKey = "Speed" | "Efficiency" | "Success" | "RareFind" | "EssenceFind" | "Experience" | "Level" | "Artisan" | "Gourmet" | "Blessed" | "Gathering" | "Processing" | "ChallengeSuccess" | "ActionExperience"
+type NoncombatStatsProp = `${Action | "skilling"}${NoncombatStatsKey}` | "drinkConcentration" | "gatheringQuantity" | "taskSpeed" | "skillingChallengeDoubleProgress" | Lowercase<TalismanSpecialStat>
 
 export interface EquipmentDetail {
   type: EquipmentType
