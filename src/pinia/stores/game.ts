@@ -486,7 +486,12 @@ export function mergeVolHistory(...sources: unknown[]): VolSnapshot[] {
 }
 
 export function sameVolHistory(a: VolSnapshot[], b: VolSnapshot[]): boolean {
-  return a.length === b.length && a.every((snap, i) => snap.ts === b[i].ts && Object.keys(snap.v).length === Object.keys(b[i].v).length)
+  return a.length === b.length && a.every((snap, i) => {
+    const other = b[i]
+    if (snap.ts !== other.ts) return false
+    const keys = Object.keys(snap.v)
+    return keys.length === Object.keys(other.v).length && keys.every(key => snap.v[key] === other.v[key])
+  })
 }
 
 function hasAvgVolFields(data: MarketData | null | undefined) {

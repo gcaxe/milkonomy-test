@@ -22,6 +22,7 @@ import { craftSkills, RESULT_LIMIT, searchSkills } from "../utils/routeSearch"
 import { purchaseLimits } from "../utils/supplies"
 import ExcludeItemsPanel from "./ExcludeItemsPanel.vue"
 import RecommendTable from "./RecommendTable.vue"
+import VolumeHint from "./VolumeHint.vue"
 
 const props = defineProps<{ mode: TaxMode }>()
 const { t } = useI18n()
@@ -320,6 +321,7 @@ async function start() {
         </el-form-item>
         <el-form-item :label="t('起始物品可购数量')">
           <el-input-number :key="f.start" v-model="store.startLimit" :min="0" :controls="false" :disabled="!f.start" :placeholder="f.start ? t('留空不限') : t('先选起始物品')" />
+          <VolumeHint v-if="f.start && ready" :hrid="f.start" />
         </el-form-item>
         <el-form-item :label="t('添加限量原料')">
           <el-select-v2 :key="store.otherLimitItems.length" model-value="" :options="limitOptions" filterable :filter-method="filterLimits" :placeholder="t('不限，可输入名称或拼音')" @change="addLimit" @visible-change="filterLimits('')" />
@@ -330,6 +332,7 @@ async function start() {
         <el-form-item v-for="hrid in store.otherLimitItems" :key="hrid" class="material-limit" :label="getTrans(game.gameData?.itemDetailMap[hrid]?.name ?? hrid)">
           <el-input-number v-model="f.materialLimits[hrid]" :min="0" :controls="false" :placeholder="t('可购数量')" />
           <el-button :icon="Delete" plain :aria-label="t('移除限量原料 {0}', [getTrans(game.gameData?.itemDetailMap[hrid]?.name ?? hrid)])" @click="delete f.materialLimits[hrid]" />
+          <VolumeHint v-if="ready" :hrid="hrid" />
         </el-form-item>
         <div v-if="store.otherLimitItems.length" class="hint constraint-note">
           {{ t('限量原料只统计整条路线的外购总量，含茶和催化剂。留空不限，填 0 仍可自制。') }}

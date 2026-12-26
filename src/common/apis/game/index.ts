@@ -4,6 +4,7 @@ import type { MarketData, MarketItemPrice } from "~/market"
 import deepFreeze from "deep-freeze-strict"
 import { SHOP_FIXED_PRICES } from "@/common/config"
 import { COIN_HRID, PriceStatus, useGameStoreOutside } from "@/pinia/stores/game"
+import { estimateDailyVolume, sampleVolume } from "./volume"
 
 // 把Proxy扒下来，提高性能
 const game = {
@@ -490,42 +491,28 @@ export interface VolWindow {
   hours: number
 }
 
-/**
- * 成交量窗口 = 截至当前行情的最近 hours 个整点小时。
- * - 当前这一小时取官方行情的原始成交量（marketData.feedVol），不是回填过旧缓存的那个值；
- * - 其余小时取 update-market 留下的快照，只有时间戳正好落在窗口里的才算。定时任务名义上每小时跑，
- *   实际隔几个小时才存一次，「最近 N 条快照」并不等于「最近 N 小时」；
- * - 有快照、或当前行情里有这个物品，但没有 v：那一小时没有成交，按 0 计。
- */
-export function getVolWindow(hrid: string, level: number = 0, hours: number = 1): VolWindow {
+/** 同一物品、同一强化等级，按行情时间戳取整小时快照。旧缓存回填的成交量不代表本小时有成交。 */
+function volumeSamples(hrid: string, level: number, hours: number) {
   const store = useGameStoreOutside()
+  const market = store.marketData
   const key = `${hrid}@${level}`
-  const currentTs = store.marketData?.timestamp || 0
-  const currentEntry = getMarketDataApi().marketData[hrid]?.[level]
-  const feedVol = store.marketData?.feedVol
-  let vol = 0
-  let covered = 0
-  if (currentTs) {
-    // 老缓存没有 feedVol：退回带回填的 vol
-    let currentValue = -1
-    if (feedVol) {
-      if (currentEntry || feedVol[key] !== undefined) currentValue = feedVol[key] ?? 0
-    } else if ((currentEntry?.vol ?? -1) >= 0) {
-      currentValue = currentEntry!.vol!
-    }
-    if (currentValue >= 0) {
-      vol += currentValue
-      covered += 1
-    }
-    const byTs = new Map((store.volHistory || []).map(snap => [snap.ts, snap]))
-    for (let k = 1; k < hours; k++) {
-      const snap = byTs.get(currentTs - k * 3600)
-      if (!snap) continue
-      vol += snap.v?.[key] ?? 0
-      covered += 1
-    }
+  const raw = market?.feedVol
+  const listed = market?.marketData?.[hrid]?.[level]
+  const current = raw?.[key] ?? (listed && raw ? 0 : undefined)
+  return sampleVolume(store.volHistory, market?.timestamp ?? 0, key, current, hours)
+}
+
+export function getVolWindow(hrid: string, level: number = 0, hours: number = 1): VolWindow {
+  hours = normalizeVolHours(hours)
+  const { sum, samples } = volumeSamples(hrid, level, hours)
+  return { vol: samples ? sum : -1, covered: samples, hours }
+}
+
+export function getDailyVolumeOf(hrid: string, level = 0) {
+  if (hrid === COIN_HRID || !useGameStoreOutside().gameData?.itemDetailMap[hrid]?.isTradable) {
+    return { day: null, samples: 0 }
   }
-  return { vol: covered ? vol : -1, covered, hours }
+  return estimateDailyVolume(volumeSamples(hrid, level, 24))
 }
 
 /** 多窗口成交量：1h = 当前行情的 vol（沿用带回填的旧值）；N 小时 = 窗口内有数据的小时之和，不保证每个小时都有数据 */

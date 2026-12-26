@@ -12,6 +12,7 @@ import { encodeRouteCode } from "../utils/planCode"
 import { evaluateMatch } from "../utils/recommend"
 import { compareProcessing } from "../utils/routeSearch"
 import { planSupplies, purchaseKey, purchaseLimits } from "../utils/supplies"
+import RouteVolume from "./RouteVolume.vue"
 import TimeSharePanel from "./TimeSharePanel.vue"
 
 const props = defineProps<{ row: Match, mode: TaxMode, constrained: boolean, standbyProfit?: number }>()
@@ -59,7 +60,7 @@ const supply = computed(() => {
   const { purchases, totalTime } = detail.value.result
   const limits = currentLimits()
   const { items, limiting, budgetLimited } = planSupplies(purchases, 86400e9 / totalTime, limits)
-  return { budgetLimited, items: items.filter(i => limiting.includes(i.key)).map(i => ({ ...i, available: limits.quantities[i.key] })) }
+  return { budgetLimited, purchases: items, items: items.filter(i => limiting.includes(i.key)).map(i => ({ ...i, available: limits.quantities[i.key] })) }
 })
 
 function checkup() {
@@ -128,6 +129,7 @@ async function copyCode(code: string) {
         {{ getTrans(getItemDetailOf(item.hrid).name) }}<template v-if="item.level"> +{{ item.level }}</template> {{ Format.money(item.revenueDay) }}
       </span>
     </div>
+    <RouteVolume :purchases="supply.purchases" :outputs="outputs" :hours="row.hours" />
     <el-table class="mt-3" :data="comparison.links" size="small">
       <el-table-column :label="t('中间品')" min-width="160">
         <template #default="{ row: link }">

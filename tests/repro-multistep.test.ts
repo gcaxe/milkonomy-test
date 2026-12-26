@@ -1337,10 +1337,14 @@ it("旧转化码插入新掉落时按物品恢复连线，保留税前与税后�
   const { encodeRouteCode, decodePlanCode } = await import("@/pages/multistep/utils/planCode")
   const { upgradeTransmuteOutputs } = await import("@/pages/multistep/utils/transmuteUpgrade")
   const updated = {
-    holy_milk: "eternal_milk", holy_cheese: "eternal_cheese",
-    arcane_log: "ancient_log", arcane_lumber: "ancient_lumber",
-    radiant_fiber: "ethereal_fiber", radiant_fabric: "ethereal_fabric",
-    umbral_hide: "dragon_hide", umbral_leather: "dragon_leather"
+    holy_milk: "eternal_milk",
+    holy_cheese: "eternal_cheese",
+    arcane_log: "ancient_log",
+    arcane_lumber: "ancient_lumber",
+    radiant_fiber: "ethereal_fiber",
+    radiant_fabric: "ethereal_fabric",
+    umbral_hide: "dragon_hide",
+    umbral_leather: "dragon_leather"
   }
   for (const [material, added] of Object.entries(updated)) {
     const mainItemHrid = `/items/${material}`
@@ -1348,8 +1352,12 @@ it("旧转化码插入新掉落时按物品恢复连线，保留税前与税后�
     const before = recipe.outputs.filter(h => h !== `/items/${added}`)
     expect(before.length).toBe(recipe.outputs.length - 1)
     const step = {
-      funcClass: "B" as const, mainItemHrid, actionHrid: "/actions/alchemy/transmute", catalystRank: 1 as const,
-      inputs: recipe.inputs, outputs: before.map(hrid => ({ hrid }))
+      funcClass: "B" as const,
+      mainItemHrid,
+      actionHrid: "/actions/alchemy/transmute",
+      catalystRank: 1 as const,
+      inputs: recipe.inputs,
+      outputs: before.map(hrid => ({ hrid }))
     }
     for (const mode of ["pre", "post"] as const) {
       const code = await encodeRouteCode({ route: [{ step, consumer: -1, input: -1, output: -1 }], extra: [] }, mode)
@@ -1382,8 +1390,14 @@ it("生活符石的招财金币计入太阳石两榜，搜索码与蓝图重算�
     player.config = config
     await nextTick()
     const results = await searchChains({
-      ...searchDefaults, start: "/items/sunstone", target: "/items/star_fragment",
-      primary: "alchemy", secondary: "crafting", maxII: 2, maxPaths: 500, maxPurpleNodes: 3
+      ...searchDefaults,
+      start: "/items/sunstone",
+      target: "/items/star_fragment",
+      primary: "alchemy",
+      secondary: "crafting",
+      maxII: 2,
+      maxPaths: 500,
+      maxPurpleNodes: 3
     })
     for (const mode of ["pre", "post"] as const) {
       const row = results[mode].find(m => m.route.length === 3 && m.route[1].step.actionHrid === "/actions/crafting/crushed_philosophers_stone")!
