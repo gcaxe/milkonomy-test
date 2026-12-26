@@ -1,5 +1,5 @@
 import type { Action, ActionDetail, NoncombatStatsKey, TalismanSpecialStat } from "~/game"
-import { getActionDetailOf, getItemDetailOf, getPriceOf } from "@/common/apis/game"
+import { getActionDetailOf, getGameDataApi, getItemDetailOf, getMarketDataApi, getPriceOf } from "@/common/apis/game"
 import { useGameStoreOutside } from "@/pinia/stores/game"
 
 /** 制造系动作（锻造/制造/裁缝），与强化页 calcBestManufacturePlan 同口径 */
@@ -9,7 +9,7 @@ const MANUFACTURE_ACTIONS = ["cheesesmithing", "crafting", "tailoring"] as const
 const MIN_ACTION_TIME_COST = 3 * 1000000000
 
 /**
- * 玩家口径取数（buff/等级/茶水/配置版本）由 player 模块注入：
+ * 玩家口径取数（buff/等级/茶水/当前增益）由 player 模块注入：
  * craft 被 game 数据桶重导出，反向 import player 会成环。
  */
 export interface CraftPlayerCostContext {
@@ -18,7 +18,7 @@ export interface CraftPlayerCostContext {
   getTeasOf: (action: Action) => string[]
   getDrinkConcentration: () => number
   getTalismanStatOf?: (stat: TalismanSpecialStat) => number
-  getConfigVersion: () => number
+  getBuffMap: () => object
 }
 
 let playerCostContext: CraftPlayerCostContext | null = null
@@ -54,6 +54,25 @@ function topStepExtras(ad: ActionDetail, action: Action): { inputFactor: number,
 }
 
 const craftCostCache = new Map<string, number>()
+const materialCostCache = new Map<string, number>()
+let cachedGame: ReturnType<typeof getGameDataApi> | undefined
+let cachedMarket: ReturnType<typeof getMarketDataApi> | undefined
+let cachedBuyStatus: ReturnType<typeof useGameStoreOutside>["buyStatus"] | undefined
+let cachedBuffs: object | undefined
+
+// 游戏表可以在行情时间戳不变时更新。只保留当前快照的成本，避免挂机时逐小时积累旧条目。
+function refreshCosts() {
+  const data = getGameDataApi()
+  const market = getMarketDataApi()
+  const buyStatus = useGameStoreOutside().buyStatus
+  if (data !== cachedGame || market !== cachedMarket || buyStatus !== cachedBuyStatus) {
+    cachedGame = data
+    cachedMarket = market
+    cachedBuyStatus = buyStatus
+    craftCostCache.clear()
+    materialCostCache.clear()
+  }
+}
 
 /**
  * 递归估算：有卖单直接用卖单价；无卖单按配方原料逐级自制
@@ -96,15 +115,13 @@ function craftCostRecursive(hrid: string, depth: number): number {
  * 无卖单物品的制造成本（有卖单时返回卖单价本身）。
  * 买价侧专用：买不到就自己造，按配方估算。
  * 返回 -1 = 既无卖单也算不出自制成本。
- * 结果按市场数据时间戳缓存，市场刷新自动失效。
  */
 export function getCraftCostOf(hrid: string): number {
-  const ts = useGameStoreOutside().marketData?.timestamp ?? 0
-  const cacheKey = `${ts}|${hrid}`
-  const cached = craftCostCache.get(cacheKey)
+  refreshCosts()
+  const cached = craftCostCache.get(hrid)
   if (cached !== undefined) return cached
   const value = craftCostRecursive(hrid, 3)
-  craftCostCache.set(cacheKey, value)
+  craftCostCache.set(hrid, value)
   return value
 }
 
@@ -146,15 +163,17 @@ function materialCostRecursive(hrid: string, depth: number): number {
   return best
 }
 
-const materialCostCache = new Map<string, number>()
-
 export function getMaterialCostOf(hrid: string): number {
-  const ts = useGameStoreOutside().marketData?.timestamp ?? 0
-  // 含玩家配置（茶水/工匠buff），配置版本号变了要重算
-  const cacheKey = `${ts}|${playerCostContext?.getConfigVersion() ?? 0}|${hrid}`
-  const cached = materialCostCache.get(cacheKey)
+  refreshCosts()
+  // 比较临时预设时全局预设版本不变，茶、工匠与符石依然会变。
+  const buffs = playerCostContext?.getBuffMap()
+  if (buffs !== cachedBuffs) {
+    cachedBuffs = buffs
+    materialCostCache.clear()
+  }
+  const cached = materialCostCache.get(hrid)
   if (cached !== undefined) return cached
   const value = materialCostRecursive(hrid, 3)
-  materialCostCache.set(cacheKey, value)
+  materialCostCache.set(hrid, value)
   return value
 }

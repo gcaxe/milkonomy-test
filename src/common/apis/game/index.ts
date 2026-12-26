@@ -1,5 +1,5 @@
 import type { EnhancelateResult } from "@/calculator/enhance"
-import type { AchievementTierDetail, ActionDetail, CommunityBuffDetail, DropTableItem, GameData, ItemDetail, PersonalBuffDetail } from "~/game"
+import type { DropTableItem, GameData, ItemDetail } from "~/game"
 import type { MarketData, MarketItemPrice } from "~/market"
 import deepFreeze from "deep-freeze-strict"
 import { SHOP_FIXED_PRICES } from "@/common/config"
@@ -10,11 +10,7 @@ const game = {
   gameData: null as GameData | null,
   marketData: null as MarketData | null
 }
-let _actionDetailMapCache: Record<string, ActionDetail> = {}
-const _itemDetailMapCache: Record<string, ItemDetail> = {}
-const _communityBuffTypeDetailMapCache: Record<string, CommunityBuffDetail> = {}
-const _personalBuffTypeDetailMapCache: Record<string, PersonalBuffDetail> = {}
-const _achievementTierDetailMapCache: Record<string, AchievementTierDetail> = {}
+let enhancelateCache = {} as Record<string, EnhancelateResult>
 
 export interface ProcessingInfo {
   hrid: string
@@ -27,7 +23,7 @@ let currentSellStatus = useGameStoreOutside().sellStatus
 watch(() => useGameStoreOutside().gameData, () => {
   const data = structuredClone(toRaw(useGameStoreOutside().gameData))
   game.gameData = data ? deepFreeze(data) : data
-  _actionDetailMapCache = {}
+  clearEnhancelateCache()
   _priceCache = {}
   initProcessingProductMap()
 }, { immediate: true })
@@ -289,59 +285,25 @@ function getLootPrice(hrid: string, buyStatus: PriceStatus, sellStatus: PriceSta
   }, { ask: 0, bid: 0, avg: -1, vol: -1 })
 }
 
+// 游戏数据本身已是按标识索引的只读快照。二次缓存单条记录会在版本切换后保留旧配方。
 export function getItemDetailOf(hrid: string) {
-  let result = _itemDetailMapCache[hrid]
-  if (!result) {
-    result = getGameDataApi().itemDetailMap[hrid]
-    result && (_itemDetailMapCache[hrid] = result)
-  }
-  return result
+  return getGameDataApi().itemDetailMap[hrid]
 }
 
 export function getActionDetailOf(key: string) {
-  let result = _actionDetailMapCache[key]
-  if (!result) {
-    result = getGameDataApi().actionDetailMap[key]
-    result && (_actionDetailMapCache[key] = result)
-  }
-  return result
+  return getGameDataApi().actionDetailMap[key]
 }
 
 export function getCommunityBuffDetailOf(hrid: string) {
-  let result = _communityBuffTypeDetailMapCache[hrid]
-  if (!result) {
-    // 游戏数据未加载完成时返回 undefined，调用方需自行判空（模板首屏竞态）
-    const map = getGameDataApi()?.communityBuffTypeDetailMap
-    result = map?.[hrid]
-    result && (_communityBuffTypeDetailMapCache[hrid] = result)
-  }
-  return result
+  return getGameDataApi()?.communityBuffTypeDetailMap?.[hrid]
 }
 
 export function getPersonalBuffDetailOf(hrid: string) {
-  let result = _personalBuffTypeDetailMapCache[hrid]
-  if (!result) {
-    const map = getGameDataApi().personalBuffTypeDetailMap
-    if (!map) {
-      return undefined
-    }
-    result = map[hrid]
-    result && (_personalBuffTypeDetailMapCache[hrid] = result)
-  }
-  return result
+  return getGameDataApi()?.personalBuffTypeDetailMap?.[hrid]
 }
 
 export function getAchievementTierDetailOf(hrid: string) {
-  let result = _achievementTierDetailMapCache[hrid]
-  if (!result) {
-    const map = getGameDataApi()?.achievementTierDetailMap
-    if (!map) {
-      return undefined
-    }
-    result = map[hrid as keyof GameData["achievementTierDetailMap"]]
-    result && (_achievementTierDetailMapCache[hrid] = result)
-  }
-  return result
+  return getGameDataApi()?.achievementTierDetailMap?.[hrid as keyof GameData["achievementTierDetailMap"]]
 }
 
 export function getTransmuteTimeCost() {
@@ -388,7 +350,6 @@ export function getProcessingProduct(hrid: string): ProcessingInfo | undefined {
 }
 
 // #region enhancelate
-let enhancelateCache = {} as Record<string, EnhancelateResult>
 export interface EnhancelateCacheParams {
   enhanceLevel: number
   protectLevel: number

@@ -130,7 +130,7 @@ onMounted(openCheckup)
 onActivated(openCheckup)
 
 // 等行情和玩家 API 的 watcher 更新价格、buff 后重算，包括从搜索页带入的配方。
-watch(() => [gameStore.marketData?.timestamp, gameStore.buyStatus, gameStore.sellStatus, player.configVersion, prices.activated, ...prices.map], () => {
+watch(() => [gameStore.gameData?.gameVersion, gameStore.gameData?.versionTimestamp, gameStore.marketData?.timestamp, gameStore.buyStatus, gameStore.sellStatus, player.configVersion, prices.activated, ...prices.map], () => {
   if (ready.value && result.value && analyzedPlan.value) analyze(analyzedPlan.value)
 }, { deep: true, flush: "post" })
 
