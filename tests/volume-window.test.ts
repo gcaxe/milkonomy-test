@@ -179,3 +179,25 @@ it("合并时丢弃坏条目；某个来源拿不到就当没有", async () => {
   expect(mergeVolHistory([{ ts: T0, v: { a: 1 } }, { ts: "x" }, null, { ts: T0 - H }], null, "oops")).toEqual([{ ts: T0, v: { a: 1 } }])
   expect(mergeVolHistory(null, null)).toEqual([])
 }, TIMEOUT)
+
+it("搜索和体检按真实成交估算日量，不把回填旧价里的成交量乘 24", async () => {
+  const { game } = await ctx
+  const { getDailyVolumeOf } = await import("@/common/apis/game")
+  game.volHistory = []
+  expect(getDailyVolumeOf(BERRY)).toEqual({ day: 0, samples: 1 })
+  expect(getDailyVolumeOf(LEAF)).toEqual({ day: null, samples: 0 })
+  game.volHistory = history()
+  expect(getDailyVolumeOf(MILK)).toEqual({ day: 1222 / 6 * 24, samples: 6 })
+  expect(getDailyVolumeOf(BERRY)).toEqual({ day: 1200, samples: 6 })
+  expect(getDailyVolumeOf("/items/coin")).toEqual({ day: null, samples: 0 })
+  // 当前有挂单但没成交，其余三个小时成交 7、5、3 件。
+  game.volHistory = [18, 11, 5].map((h, i) => snap(T0 - h * H, { [`${BERRY}@0`]: 7 - i * 2 }))
+  expect(getDailyVolumeOf(BERRY)).toEqual({ day: 90, samples: 4 })
+}, TIMEOUT)
+
+it("同一小时快照更正了数值也应更新", async () => {
+  const { sameVolHistory } = await import("@/pinia/stores/game")
+  expect(sameVolHistory(history(), history())).toBe(true)
+  expect(sameVolHistory([snap(T0, { a: 1 })], [snap(T0, { a: 2 })])).toBe(false)
+  expect(sameVolHistory([snap(T0, { a: 1 })], [snap(T0, { b: 1 })])).toBe(false)
+}, TIMEOUT)

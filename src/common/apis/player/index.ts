@@ -703,5 +703,5 @@ setCraftPlayerCostContext({
   getTeasOf: action => getActionConfigOf(action).tea || [],
   getDrinkConcentration,
   getTalismanStatOf,
-  getConfigVersion: () => usePlayerStoreOutside().configVersion
+  getBuffMap: () => buffs
 })

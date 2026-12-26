@@ -1337,10 +1337,14 @@ it("旧转化码插入新掉落时按物品恢复连线，保留税前与税后�
   const { encodeRouteCode, decodePlanCode } = await import("@/pages/multistep/utils/planCode")
   const { upgradeTransmuteOutputs } = await import("@/pages/multistep/utils/transmuteUpgrade")
   const updated = {
-    holy_milk: "eternal_milk", holy_cheese: "eternal_cheese",
-    arcane_log: "ancient_log", arcane_lumber: "ancient_lumber",
-    radiant_fiber: "ethereal_fiber", radiant_fabric: "ethereal_fabric",
-    umbral_hide: "dragon_hide", umbral_leather: "dragon_leather"
+    holy_milk: "eternal_milk",
+    holy_cheese: "eternal_cheese",
+    arcane_log: "ancient_log",
+    arcane_lumber: "ancient_lumber",
+    radiant_fiber: "ethereal_fiber",
+    radiant_fabric: "ethereal_fabric",
+    umbral_hide: "dragon_hide",
+    umbral_leather: "dragon_leather"
   }
   for (const [material, added] of Object.entries(updated)) {
     const mainItemHrid = `/items/${material}`
@@ -1348,8 +1352,12 @@ it("旧转化码插入新掉落时按物品恢复连线，保留税前与税后�
     const before = recipe.outputs.filter(h => h !== `/items/${added}`)
     expect(before.length).toBe(recipe.outputs.length - 1)
     const step = {
-      funcClass: "B" as const, mainItemHrid, actionHrid: "/actions/alchemy/transmute", catalystRank: 1 as const,
-      inputs: recipe.inputs, outputs: before.map(hrid => ({ hrid }))
+      funcClass: "B" as const,
+      mainItemHrid,
+      actionHrid: "/actions/alchemy/transmute",
+      catalystRank: 1 as const,
+      inputs: recipe.inputs,
+      outputs: before.map(hrid => ({ hrid }))
     }
     for (const mode of ["pre", "post"] as const) {
       const code = await encodeRouteCode({ route: [{ step, consumer: -1, input: -1, output: -1 }], extra: [] }, mode)
@@ -1382,8 +1390,14 @@ it("生活符石的招财金币计入太阳石两榜，搜索码与蓝图重算�
     player.config = config
     await nextTick()
     const results = await searchChains({
-      ...searchDefaults, start: "/items/sunstone", target: "/items/star_fragment",
-      primary: "alchemy", secondary: "crafting", maxII: 2, maxPaths: 500, maxPurpleNodes: 3
+      ...searchDefaults,
+      start: "/items/sunstone",
+      target: "/items/star_fragment",
+      primary: "alchemy",
+      secondary: "crafting",
+      maxII: 2,
+      maxPaths: 500,
+      maxPurpleNodes: 3
     })
     for (const mode of ["pre", "post"] as const) {
       const row = results[mode].find(m => m.route.length === 3 && m.route[1].step.actionHrid === "/actions/crafting/crushed_philosophers_stone")!
@@ -1392,6 +1406,63 @@ it("生活符石的招财金币计入太阳石两榜，搜索码与蓝图重算�
     }
   } finally {
     player.config = previous
+    await nextTick()
+  }
+}, 60000)
+
+it("同一小时旧游戏缓存升级后，转化表、增益与自制成本全部使用新数据", async () => {
+  const { game } = await boot()
+  const { nextTick, toRaw } = await import("vue")
+  const api = await import("@/common/apis/game")
+  const { getCraftCostOf, getMaterialCostOf } = await import("@/common/apis/game/craft")
+  const { resolveRecipeB } = await import("@/pages/multistep/utils/recipes")
+  const milk = "/items/holy_milk"
+  const cheese = "/items/holy_cheese"
+  const action = "/actions/cheesesmithing/holy_cheese"
+  const original = game.gameData!
+  const prices = game.marketData!
+  const enhancement = { enhanceLevel: 2, protectLevel: 2, itemLevel: 100, originLevel: 0, escapeLevel: 0 }
+  const community = "/community_buff_types/enhancing_speed"
+  const personal = "/personal_buff_types/action_speed"
+  const tier = "/achievement_tiers/adept"
+  try {
+    const old = structuredClone(toRaw(original))
+    old.gameVersion = "previous"
+    const detail = old.itemDetailMap[milk].alchemyDetail
+    detail.transmuteDropTable = detail.transmuteDropTable.filter(row => row.itemHrid !== "/items/eternal_milk")
+    old.actionDetailMap[action].inputItems[0].count = 4
+    game.gameData = old
+    game.marketData = { timestamp: prices.timestamp, marketData: { [milk]: { 0: { ask: 100, bid: 50 } } } }
+    await nextTick()
+    expect(api.getItemDetailOf(milk).alchemyDetail.transmuteDropTable.some(d => d.itemHrid === "/items/eternal_milk")).toBe(false)
+    const buffs = [api.getCommunityBuffDetailOf(community), api.getPersonalBuffDetailOf(personal), api.getAchievementTierDetailOf(tier)]
+    const previousCost = getMaterialCostOf(cheese)
+    expect(getCraftCostOf(cheese)).toBe(400)
+    api.setEnhancelateCache(enhancement, {} as Parameters<typeof api.setEnhancelateCache>[1])
+    game.gameData = original
+    await nextTick()
+    const outputs = api.getItemDetailOf(milk).alchemyDetail.transmuteDropTable.map(row => row.itemHrid)
+    expect.soft(outputs).toContain("/items/eternal_milk")
+    expect.soft(resolveRecipeB(milk, "transmute", 1).outputs.slice(0, outputs.length)).toEqual(outputs)
+    expect.soft(api.getCommunityBuffDetailOf(community)).not.toBe(buffs[0])
+    expect.soft(api.getPersonalBuffDetailOf(personal)).not.toBe(buffs[1])
+    expect.soft(api.getAchievementTierDetailOf(tier)).not.toBe(buffs[2])
+    expect.soft(api.getEnhancelateCache(enhancement)).toBeUndefined()
+    expect.soft(getCraftCostOf(cheese)).toBe(200)
+    const updated = getMaterialCostOf(cheese)
+    expect.soft(updated).toBeLessThan(previousCost)
+    const { runWithPlayerContext } = await import("@/common/apis/player")
+    const { defaultActionConfig } = await import("@/pinia/stores/player")
+    const alternate = defaultActionConfig("空茶", "#409eff")
+    alternate.actionConfigMap.get("cheesesmithing")!.tea = []
+    expect(runWithPlayerContext(alternate, () => getMaterialCostOf(cheese))).toBe(200)
+    expect(getMaterialCostOf(cheese)).toBe(updated)
+    game.marketData = { timestamp: prices.timestamp, marketData: { [milk]: { 0: { ask: 200, bid: 80 } } } }
+    await nextTick()
+    expect(getCraftCostOf(cheese)).toBe(400)
+  } finally {
+    game.gameData = original
+    game.marketData = prices
     await nextTick()
   }
 }, 60000)

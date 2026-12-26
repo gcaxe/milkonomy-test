@@ -5,7 +5,7 @@ import type { SupplyLimits } from "../utils/supplies"
 import ItemIcon from "@@/components/ItemIcon/index.vue"
 import * as Format from "@@/utils/format"
 import { computed, nextTick, onActivated, onMounted, ref, watch } from "vue"
-import { getItemDetailOf, getPriceOf } from "@/common/apis/game"
+import { getDailyVolumeOf, getItemDetailOf } from "@/common/apis/game"
 import { usePriceStatus } from "@/common/composables/usePriceStatus"
 import { getTrans } from "@/locales"
 import ActionConfig from "@/pages/dashboard/components/ActionConfig.vue"
@@ -19,11 +19,10 @@ import { dailyOutputs } from "../utils/outputs"
 import { decodePlanCode } from "../utils/planCode"
 import { planImportMessage } from "../utils/planImportError"
 import { loadRecipes } from "../utils/planStore"
-import { upgradeTransmuteOutputs } from "../utils/transmuteUpgrade"
 import { planSupplies, withStandby } from "../utils/supplies"
+import { upgradeTransmuteOutputs } from "../utils/transmuteUpgrade"
 import AttributionPanel from "./AttributionPanel.vue"
 import RiskPanel from "./RiskPanel.vue"
-import { estimateDailyVolume } from "./volume"
 
 // 触发 player store 初始化（buffs/装备/等级），配平计算与多步蓝图同源
 const player = usePlayerStore()
@@ -130,7 +129,7 @@ onMounted(openCheckup)
 onActivated(openCheckup)
 
 // 等行情和玩家 API 的 watcher 更新价格、buff 后重算，包括从搜索页带入的配方。
-watch(() => [gameStore.marketData?.timestamp, gameStore.buyStatus, gameStore.sellStatus, player.configVersion, prices.activated, ...prices.map], () => {
+watch(() => [gameStore.gameData?.gameVersion, gameStore.gameData?.versionTimestamp, gameStore.marketData?.timestamp, gameStore.buyStatus, gameStore.sellStatus, player.configVersion, prices.activated, ...prices.map], () => {
   if (ready.value && result.value && analyzedPlan.value) analyze(analyzedPlan.value)
 }, { deep: true, flush: "post" })
 
@@ -177,10 +176,6 @@ interface LeafRow {
   revenueDay: number
 }
 
-function volumeInfo(hrid: string, level: number) {
-  return estimateDailyVolume(gameStore.volHistory, gameStore.marketData?.timestamp ?? 0, `${hrid}@${level}`, getPriceOf(hrid, level).vol)
-}
-
 function volumeSourceText(samples: number) {
   if (samples === 0) return "—"
   return samples === 1 ? t("1h × 24") : t("{0} 条均值 × 24", [samples])
@@ -192,7 +187,7 @@ const leafRows = computed<LeafRow[]>(() => {
   if (!plan || !r) return []
   return dailyOutputs(plan, r).map((output) => {
     const { hrid, level, perDay, keep } = output
-    const volume = volumeInfo(hrid, level)
+    const volume = getDailyVolumeOf(hrid, level)
     return {
       ...output,
       name: itemName(hrid),
@@ -206,7 +201,7 @@ const leafRows = computed<LeafRow[]>(() => {
 const supply = computed(() => planSupplies(result.value?.purchases ?? new Map(), batchesPerDay.value, limits.value))
 const shoppingRows = computed(() => supply.value.items.map((item) => {
   const market = !item.npc && item.hrid !== COIN_HRID
-  const volume = market ? volumeInfo(item.hrid, item.level) : null
+  const volume = market ? getDailyVolumeOf(item.hrid, item.level) : null
   return {
     ...item,
     volumeDay: volume?.day,
@@ -460,7 +455,7 @@ function leafTagText(row: LeafRow) {
           </el-table-column>
         </el-table>
         <p class="footnote">
-          {{ t('同一物品和强化等级，近 24 小时有至少 3 条记录时取小时均值乘 24，否则用最近可用的单小时成交量乘 24。缺失不算零成交。') }}
+          {{ t('同一物品和强化等级，近 24 小时至少有 3 个小时的样本时，取小时均值乘 24，否则按最近单小时估算。有快照但没有成交记为零，缺失的小时跳过。') }}
           {{ t('只统计外购、茶和金币，背包原料不占采购预算。成交量仅供参考，填写可购数量才会限制工时。') }}
         </p>
         <p class="footnote">
@@ -492,7 +487,7 @@ function leafTagText(row: LeafRow) {
         <template #header>
           <div class="card-head">
             <span>{{ t('最终叶子与产能') }}</span>
-            <span class="hint">{{ t('同一物品和强化等级，近 24 小时有至少 3 条记录时取小时均值乘 24，否则用最近可用的单小时成交量乘 24。缺失不算零成交。') }}</span>
+            <span class="hint">{{ t('同一物品和强化等级，近 24 小时至少有 3 个小时的样本时，取小时均值乘 24，否则按最近单小时估算。有快照但没有成交记为零，缺失的小时跳过。') }}</span>
           </div>
         </template>
         <el-table :data="leafRows" size="small" style="width: 100%">
