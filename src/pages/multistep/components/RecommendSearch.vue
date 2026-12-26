@@ -17,7 +17,7 @@ import { usePlayerStore } from "@/pinia/stores/player"
 import { usePriceStore } from "@/pinia/stores/price"
 import { getTradableItemOptions } from "../utils/items"
 import { findProducingActionOf } from "../utils/recipes"
-import { searchChains } from "../utils/recommend"
+import { postMarketFilters, searchChains } from "../utils/recommend"
 import { craftSkills, RESULT_LIMIT, searchSkills } from "../utils/routeSearch"
 import { purchaseLimits } from "../utils/supplies"
 import ExcludeItemsPanel from "./ExcludeItemsPanel.vue"
@@ -33,8 +33,10 @@ const prices = usePriceStore()
 const store = useMultistepRecommendStore()
 const f = store.filters
 const onPriceStatusChange = usePriceStatus("recommend-pre-price-status")
-const enhancing = computed(() => f.specialty === "enhance")
-const primary = computed(() => enhancing.value ? f.craft : f.specialty === "all" ? undefined : f.primary)
+// 职业限制仅属于税前页。保留玩家在税前的选择，切到税后时不传入任何职业条件。
+const specialty = computed(() => props.mode === "post" ? "all" : f.specialty)
+const enhancing = computed(() => specialty.value === "enhance")
+const primary = computed(() => enhancing.value ? f.craft : specialty.value === "all" ? undefined : f.primary)
 const modes = [
   ["all", "不限职业"],
   ["one", "单项专精"],
@@ -53,7 +55,7 @@ function changeMode() {
 const ready = computed(() => !!game.gameData && !!game.marketData)
 const loadouts = computed(() => {
   if (!primary.value || !ready.value) return []
-  const skills = [primary.value, ...(enhancing.value ? ["enhancing" as const] : f.specialty === "two" ? [f.secondary] : [])]
+  const skills = [primary.value, ...(enhancing.value ? ["enhancing" as const] : specialty.value === "two" ? [f.secondary] : [])]
   const label = (hrid: string) => getTrans(game.gameData!.itemDetailMap[hrid]?.name ?? hrid)
   return skills.map((skill) => {
     const config = player.config.actionConfigMap.get(skill) ?? getActionConfigOf(skill)
@@ -116,7 +118,10 @@ function addLimit(hrid: string) {
 }
 const limits = computed(() => purchaseLimits(f))
 const constrained = computed(() => f.capitalM != null || limits.value.length > 0)
+// 同一轮生成两榜。仅税后榜使用这两项筛选，税前按职业限定的结果不可冒充税后搜索结果。
+const postFilters = computed(() => ready.value && specialty.value === "all" ? postMarketFilters(f.excludeBooks, f.excludeLowVolume) : {})
 const options = computed(() => ({
+  ...postFilters.value,
   threshold: f.thresholdM * 1e6,
   maxII: f.maxII,
   maxPurpleNodes: f.maxPurpleNodes,
@@ -129,8 +134,8 @@ const options = computed(() => ({
   start: f.start || "",
   sharedOutputs: !enhancing.value && f.sharedOutputs,
   primary: primary.value,
-  secondary: f.specialty === "two" ? f.secondary : undefined,
-  minPrimaryShare: f.specialty === "two" ? f.minShare / 100 : 0,
+  secondary: specialty.value === "two" ? f.secondary : undefined,
+  minPrimaryShare: specialty.value === "two" ? f.minShare / 100 : 0,
   enhance: enhancing.value ? { enhanceLevel: f.enhanceLevel, protectLevel: f.protectLevel } : undefined,
   target: f.target || "",
   branchTarget: !enhancing.value && f.sharedOutputs ? f.branchTarget || "" : undefined,
@@ -147,7 +152,7 @@ const valid = computed(() => (!enhancing.value || (Number.isInteger(f.enhanceLev
   && (options.value.standbyPD == null || (Number.isFinite(options.value.standbyPD) && options.value.standbyPD >= 0))
   && limits.value.every(([, count]) => Number.isFinite(count) && count >= 0)
   && !supplyError.value && (options.value.capital == null || Number.isFinite(options.value.capital))
-  && (f.specialty !== "two" || Number.isFinite(f.minShare))
+  && (specialty.value !== "two" || Number.isFinite(f.minShare))
   && [f.thresholdM, f.maxII, f.maxPurpleNodes, f.minDailyM, f.profitRateMin, f.pathLimitK].every(Number.isFinite))
 const key = computed(() => JSON.stringify([
   game.gameData?.gameVersion,
@@ -172,6 +177,8 @@ const rejections = computed(() => {
     rate: t("整链利润率未超过下限"),
     daily: t("日利润未达标"),
     primary: t("主修未参与或工时占比不足"),
+    books: t("配方涉及技能书"),
+    volume: t("估算日成交量不足以支持 1 小时加工"),
     invalid: t("无法计算有效收益"),
     unavailable: t("资金或货量不足，无法开工"),
     limited: t("满负荷达标，受资金或货量限制后日利润不足")
@@ -252,7 +259,10 @@ async function start() {
         </el-radio-group>
         <span class="hint">{{ mode === 'pre' ? t('按保留产物估值，不扣市场税') : t('按出售产物估值，金币免税') }}</span>
       </div>
-      <div class="toolbar specialties">
+      <span v-if="mode === 'post'" class="hint mt-2 active-preset">
+        {{ t('按当前装配搜索') }} · {{ player.config.name || t('预设') + (player.presetIndex + 1) }}
+      </span>
+      <div v-else class="toolbar specialties">
         <el-radio-group v-model="f.specialty" size="small" :disabled="computing" @change="changeMode">
           <el-radio-button v-for="[id, label] in modes" :key="id" :value="id">
             {{ t(label) }}
@@ -266,13 +276,13 @@ async function start() {
           <label>{{ t('起保等级') }} <el-input-number v-model="f.protectLevel" :disabled="computing" :min="2" :max="f.enhanceLevel" :precision="0" controls-position="right" /></label>
           <span class="hint">{{ t('自制本体后强化。优先用最低价保护材料，限购时也比较替代品。起保等于目标时不保护。') }}</span>
         </template>
-        <template v-else-if="f.specialty !== 'all'">
+        <template v-else-if="specialty !== 'all'">
           <label>{{ t('主修') }}
             <el-select v-model="f.primary" :disabled="computing" style="width: 116px" @change="syncSkills">
               <el-option v-for="skill in searchSkills" :key="skill" :label="t(skill)" :value="skill" />
             </el-select>
           </label>
-          <template v-if="f.specialty === 'two'">
+          <template v-if="specialty === 'two'">
             <label>{{ t('辅修') }}
               <el-select v-model="f.secondary" :disabled="computing" style="width: 116px">
                 <el-option v-for="skill in searchSkills" :key="skill" :label="t(skill)" :value="skill" :disabled="skill === f.primary" />
@@ -357,6 +367,14 @@ async function start() {
         <el-checkbox v-model="f.excludeCharms" :disabled="computing">
           {{ t('排除护符') }}
         </el-checkbox>
+        <template v-if="mode === 'post'">
+          <el-checkbox v-model="f.excludeBooks" :disabled="computing">
+            {{ t('排除技能书') }}
+          </el-checkbox>
+          <el-checkbox v-model="f.excludeLowVolume" :disabled="computing">
+            {{ t('排除成交量不足 1 小时的配方') }}
+          </el-checkbox>
+        </template>
         <el-checkbox v-model="store.backgroundSearch" :disabled="computing">
           {{ t('CPU 后台搜索') }}
         </el-checkbox>
@@ -371,9 +389,20 @@ async function start() {
         <span v-else-if="stats" class="hint" role="status">
           {{ computing ? t('计算中') : t('计算用时') }} {{ (computing ? elapsed : run?.elapsed ?? 0).toFixed(1) }}s
           · {{ t('已搜索') }} {{ stats.searched.toLocaleString() }}
-          · {{ t('税前') }} {{ stats.pre.toLocaleString() }} · {{ t('税后') }} {{ stats.post.toLocaleString() }}
+          · {{ t('税前') }} {{ stats.pre.toLocaleString() }}
+          <template v-if="specialty === 'all'">
+            · {{ t('税后') }} {{ stats.post.toLocaleString() }}
+          </template>
         </span>
         <span v-else-if="store.run" class="hint">{{ t('条件或行情已变化，请重新计算') }}</span>
+      </div>
+      <div v-if="mode === 'post' && f.excludeLowVolume" class="hint mt-2">
+        <template v-if="postFilters.postDailyVolumes">
+          {{ t('逐项比较全服估算日成交量与加工 1 小时的外购量、出售量。近 24 小时少于 3 个小时样本的物品跳过。') }}
+        </template>
+        <template v-else-if="ready">
+          {{ t('近期成交量样本不足，暂不按成交量排除配方。') }}
+        </template>
       </div>
       <div v-if="store.backgroundSearch" class="hint mt-2">
         {{ t('使用 1 个 CPU 线程与页面并行搜索，会额外占用内存。搜索上限不变，小范围搜索可能更慢。') }}
@@ -390,9 +419,9 @@ async function start() {
         <span v-if="run.result.stats[mode] > RESULT_LIMIT">{{ t('全部路线和各分组分别按日利润取前 {0} 名。', [RESULT_LIMIT.toLocaleString()]) }}</span>
         <span v-if="run.result.stats[mode] > run.result.candidates[mode].length">{{ t('候选较多，表格筛选仅覆盖保留的 {0} 条路线。', [run.result.candidates[mode].length.toLocaleString()]) }}</span>
         <div v-if="!run.result.stats[mode]" class="toolbar mt-2" role="status">
-          <strong v-if="!run.result.stats.searched">{{ t('没有找到可连接的多步组合，请检查职业、起点、目标、排除项和步数限制。') }}</strong>
+          <strong v-if="!run.result.stats.searched">{{ mode === 'post' ? t('没有找到可连接的多步组合，请检查起点、目标、排除项和步数限制。') : t('没有找到可连接的多步组合，请检查职业、起点、目标、排除项和步数限制。') }}</strong>
           <strong v-else>{{ t('本轮没有路线进入当前榜单。') }}</strong>
-          <el-button v-if="run.result.stats[otherMode]" type="primary" plain size="small" @click="router.push(`/recommend-${otherMode}`)">
+          <el-button v-if="f.specialty === 'all' && run.result.stats[otherMode]" type="primary" plain size="small" @click="router.push(`/recommend-${otherMode}`)">
             {{ otherMode === 'pre' ? t('查看税前结果') : t('查看税后结果') }}
           </el-button>
         </div>
@@ -427,6 +456,10 @@ async function start() {
     font-size: 17px;
     margin: 0;
   }
+}
+.active-preset {
+  display: block;
+  overflow-wrap: anywhere;
 }
 .specialties {
   margin-top: 16px;

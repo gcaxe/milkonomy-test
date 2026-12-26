@@ -201,3 +201,23 @@ it("同一小时快照更正了数值也应更新", async () => {
   expect(sameVolHistory([snap(T0, { a: 1 })], [snap(T0, { a: 2 })])).toBe(false)
   expect(sameVolHistory([snap(T0, { a: 1 })], [snap(T0, { b: 1 })])).toBe(false)
 }, TIMEOUT)
+
+it("税后过滤按分类识别技能书，有至少三个小时的快照才按日成交量排除", async () => {
+  const { game } = await ctx
+  const { postMarketFilters } = await import("@/pages/multistep/utils/recommend")
+  const { useMultistepRecommendStore } = await import("@/pinia/stores/multistep")
+  expect(useMultistepRecommendStore().filters).toMatchObject({ excludeBooks: true, excludeLowVolume: true })
+  game.volHistory = [snap(T0 - H, {})]
+  const { postBooks, postDailyVolumes } = postMarketFilters(true, true)
+  expect(postBooks).toContain("/items/aqua_arrow")
+  expect(postBooks).not.toContain(MILK)
+  expect(postDailyVolumes).toBeUndefined()
+  game.volHistory = [...game.volHistory, snap(T0 - 2 * H, {})]
+  const volumes = postMarketFilters(false, true).postDailyVolumes!
+  expect(volumes[MILK]).toBe(800)
+  expect(volumes[APPLE]).toBe(0)
+  expect(volumes[LEAF]).toBeUndefined()
+  expect(volumes["/items/coin"]).toBeUndefined()
+  expect(postMarketFilters(true, false).postDailyVolumes).toBeUndefined()
+  expect(postMarketFilters(false, false)).toEqual({})
+}, TIMEOUT)

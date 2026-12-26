@@ -4,7 +4,7 @@ import type { MarketData, MarketItemPrice } from "~/market"
 import deepFreeze from "deep-freeze-strict"
 import { SHOP_FIXED_PRICES } from "@/common/config"
 import { COIN_HRID, PriceStatus, useGameStoreOutside } from "@/pinia/stores/game"
-import { estimateDailyVolume, sampleVolume } from "./volume"
+import { estimateDailyVolume, marketVolumeSamples } from "./volume"
 
 // 把Proxy扒下来，提高性能
 const game = {
@@ -491,15 +491,9 @@ export interface VolWindow {
   hours: number
 }
 
-/** 同一物品、同一强化等级，按行情时间戳取整小时快照。旧缓存回填的成交量不代表本小时有成交。 */
 function volumeSamples(hrid: string, level: number, hours: number) {
   const store = useGameStoreOutside()
-  const market = store.marketData
-  const key = `${hrid}@${level}`
-  const raw = market?.feedVol
-  const listed = market?.marketData?.[hrid]?.[level]
-  const current = raw?.[key] ?? (listed && raw ? 0 : undefined)
-  return sampleVolume(store.volHistory, market?.timestamp ?? 0, key, current, hours)
+  return marketVolumeSamples(store.marketData, store.volHistory, hrid, level, hours)
 }
 
 export function getVolWindow(hrid: string, level: number = 0, hours: number = 1): VolWindow {

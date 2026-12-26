@@ -10,7 +10,10 @@ import { useMultistepRecommendStore } from "@/pinia/stores/multistep"
 import { publicRoutes } from "@/router/routes/public"
 
 const search = vi.hoisted(() => vi.fn())
-vi.mock("@/pages/multistep/utils/recommend", () => ({ searchChains: search }))
+vi.mock("@/pages/multistep/utils/recommend", async importOriginal => ({
+  ...await importOriginal<typeof import("@/pages/multistep/utils/recommend")>(),
+  searchChains: search
+}))
 vi.mock("@/layouts/components", () => ({ Footer: { template: "<footer />" } }))
 vi.mock("@/pages/dashboard/components/GameInfo.vue", () => ({ default: { template: "<div />" } }))
 vi.mock("@/pages/dashboard/components/ActionConfig.vue", () => ({ default: { template: "<div />" } }))
@@ -42,11 +45,33 @@ it("切榜复用表单和自选报价，重建本榜结果，导航中止旧搜�
       candidates: { pre: ["A"], post: ["B"] }
     })
     const form = wrapper.get(".fields")
+    expect(wrapper.find(".specialties").exists()).toBe(false)
+    expect(wrapper.text()).toContain("排除技能书")
+    expect(wrapper.text()).toContain("排除成交量不足 1 小时的配方")
+    // 上次在税前选择的强化条件不应限制税后，即使起保参数在税前无效。
+    store.filters.specialty = "enhance"
+    store.filters.protectLevel = 12
     await form.trigger("submit")
     await vi.waitFor(() => expect(wrapper.get("output").text()).toBe("post B"))
+    expect(search.mock.calls[0][0]).toMatchObject({
+      primary: undefined,
+      secondary: undefined,
+      minPrimaryShare: 0,
+      enhance: undefined,
+      sharedOutputs: true
+    })
+    store.filters.specialty = "two"
+    store.filters.minShare = 75
+    await nextTick()
+    expect(wrapper.get("output").text()).toBe("post B")
+    store.filters.specialty = "all"
+    store.filters.protectLevel = 7
+    store.filters.minShare = 0
     const table = wrapper.get("output").element
     await router.push({ name: "RecommendPre" })
     await nextTick()
+    expect(wrapper.find(".specialties").exists()).toBe(true)
+    expect(wrapper.text()).not.toContain("排除技能书")
     expect(wrapper.get(".fields").element).toBe(form.element)
     expect(wrapper.get("output").element).not.toBe(table)
     expect(wrapper.get("output").text()).toBe("pre A")
