@@ -7,7 +7,7 @@ import { getManualPriceItemRaw } from "@/common/apis/price"
 import { SELL_TAX_FACTOR } from "@/common/constants/market"
 import { getTrans } from "@/locales"
 import { COIN_HRID, PriceStatus, useGameStore } from "@/pinia/stores/game"
-import { type AlchemyActionKey, buildMultistepCalculator, getFuncOutputPins, getGatherActionsOf, getNpcPriceOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB } from "./recipes"
+import { type AlchemyActionKey, buildMultistepCalculator, getFuncOutputPins, getGatherActionsOf, getNpcPriceOf, prosperityOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB } from "./recipes"
 import { purchaseKey, quantityDifference } from "./supplies"
 
 /** 蓝图和路线搜索共用同一份手动价，未设置时才取行情或计算器特例价。 */
@@ -495,7 +495,8 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     const { actions, recipe } = fa
     // 链内口径：中间品按 bid 内部转移、不计税；叶子按 bid（出售扣 4% 税，保留/金币不扣）；外部红节点按 ask。
     // 这样每一步的「收入 - 投入」是它的价值加成，内部转移在相邻步骤间抵消，合计 = 链日利润。
-    let chainRevenue = 0
+    let chainRevenue = actions * prosperityOf(recipe.calc)
+    income += chainRevenue
     let chainInputCost = 0
     for (const iw of wires.filter(x => x.toPinId.startsWith(`${func.id}:`))) {
       const src = nodeMap.get(iw.fromPinId.split(":")[0])

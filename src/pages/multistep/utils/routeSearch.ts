@@ -19,6 +19,8 @@ export interface Step {
   outputs: { hrid: string, count: number, price: number, tax: number, main: boolean }[]
   time: number
   hiddenCost: number
+  /** 招财的每次期望金币，不扣交易税，也不抵扣启动资金。 */
+  prosperityCoin?: number
 }
 
 type Limits = ReturnType<typeof purchaseLimits>
@@ -122,7 +124,7 @@ function profitRatio(profit: number, cost: number) {
 function indexStep(step: Step, threshold: number): IndexedStep {
   let cost = step.hiddenCost
   let missing = 0
-  let revenue = 0
+  let revenue = step.prosperityCoin ?? 0
   let tax = 0
   for (const item of step.inputs) {
     if (item.price < 0) missing++

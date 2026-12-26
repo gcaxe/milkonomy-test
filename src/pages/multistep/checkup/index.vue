@@ -19,6 +19,7 @@ import { dailyOutputs } from "../utils/outputs"
 import { decodePlanCode } from "../utils/planCode"
 import { planImportMessage } from "../utils/planImportError"
 import { loadRecipes } from "../utils/planStore"
+import { upgradeTransmuteOutputs } from "../utils/transmuteUpgrade"
 import { planSupplies, withStandby } from "../utils/supplies"
 import RiskPanel from "./RiskPanel.vue"
 
@@ -96,6 +97,7 @@ function analyze(plan: MultistepPlan) {
   try {
     // 深拷贝，避免体检把用户保存的配方数量改掉
     const clone = JSON.parse(JSON.stringify(plan)) as MultistepPlan
+    upgradeTransmuteOutputs(clone)
     const balanced = balanceAndMutate(clone.nodes, clone.wires, clone.rows)
     if (!balanced.driver || !balanced.totalTime || !Number.isFinite(balanced.dailyProfit)
       || balanced.steps.length !== clone.nodes.filter(n => n.kind === "func").length) {

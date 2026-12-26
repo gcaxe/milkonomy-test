@@ -6,6 +6,7 @@ import locales, { getTrans } from "@/locales"
 import { COIN_HRID } from "@/pinia/stores/game"
 import { deleteRecipe, loadRecipes, saveRecipe } from "../utils/planStore"
 import { type AlchemyActionKey, findProducingActionOf, getAlchemyActionOptionsOf, getFuncOutputPins, getGatherActionsOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB } from "../utils/recipes"
+import { upgradeTransmuteOutputs } from "../utils/transmuteUpgrade"
 import { useMultistepCalc } from "./useMultistepCalc"
 
 let seq = 0
@@ -870,6 +871,7 @@ export function useMultistepGraph() {
     try {
       // JSON 深拷贝：彻底剥离 Vue 响应式代理，避免克隆失败
       const clone = JSON.parse(JSON.stringify(plan)) as MultistepPlan
+      upgradeTransmuteOutputs(clone)
       rows.value = clone.rows ?? []
       nodes.value = clone.nodes ?? []
       wires.value = clone.wires ?? []

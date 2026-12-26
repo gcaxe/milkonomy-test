@@ -4,7 +4,7 @@ import { CoinifyCalculator, DecomposeCalculator, TransmuteCalculator } from "@/c
 import { EnhanceCalculator } from "@/calculator/enhance"
 import { ManufactureCalculator } from "@/calculator/manufacture"
 import { getActionDetailOf, getAlchemyEssenceDropTable, getAlchemyRareDropTable, getCoinifyTimeCost, getDecomposeTimeCost, getGameDataApi, getTransmuteTimeCost } from "@/common/apis/game"
-import { getTeaIngredientList } from "@/common/apis/player"
+import { getTalismanStatOf, getTeaIngredientList } from "@/common/apis/player"
 import { getTrans } from "@/locales"
 import { COIN_HRID } from "@/pinia/stores/game"
 
@@ -203,11 +203,17 @@ export function getFuncOutputPins(node: RecipeNodeView, mainLevel: number = 0, c
   } else {
     mainCount = 1
   }
-  return calc.productList.map((p, i) => ({
+  // 招财是随装配变化的免税金币，独立结算，避免切换预设后改变蓝图及公会码的引脚。
+  const products = prosperityOf(calc) > 0 ? calc.productList.slice(0, -1) : calc.productList
+  return products.map((p, i) => ({
     hrid: p.hrid,
     level: p.level ?? 0,
     mundane: i >= mainCount
   }))
+}
+
+export function prosperityOf(calc: ReturnType<typeof buildMultistepCalculator>): number {
+  return calc instanceof ManufactureCalculator ? calc.prosperityCoin : 0
 }
 
 // ===================== NPC 购买 =====================
@@ -309,7 +315,7 @@ export function resolveEnhanceRecipe(node: GraphNode): EnhanceRecipeInfo {
     })),
     // 正右侧：保护材料（+x 即不保护，无此输入）
     ...(y < x && node.protectionHrid
-      ? [{ hrid: node.protectionHrid, count: protects, auto: false, level: 0, position: "right" as const }]
+      ? [{ hrid: node.protectionHrid, count: protects * (1 - getTalismanStatOf("Conservation")), auto: false, level: 0, position: "right" as const }]
       : [])
   ]
   const outputs = [{ hrid: gear, count: 1, level: x }]

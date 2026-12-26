@@ -2,7 +2,7 @@ import type { Action, ActionDetail, ItemDetail } from "~/game"
 import * as Format from "@@/utils/format"
 import { getItemDetailOf } from "@/common/apis/game"
 import { getCraftCostOf } from "@/common/apis/game/craft"
-import { getBuffOf, getPlayerLevelOf } from "@/common/apis/player"
+import { getBuffOf, getExpMultiplierOf, getPlayerLevelOf } from "@/common/apis/player"
 import { getManualPriceOf } from "@/common/apis/price"
 import { SELL_TAX_FACTOR } from "@/common/constants/market"
 import { getTrans } from "@/locales"
@@ -289,11 +289,12 @@ export default abstract class Calculator {
    * 单次动作经验
    */
   get exp(): number {
-    return (this.actionItem?.experienceGain?.value || 0) * (1 + getBuffOf(this.action, "Experience"))
+    return (this.actionItem?.experienceGain?.value || 0) * getExpMultiplierOf(this.action)
   }
 
   run() {
-    const expPH = this.exp * this.actionsPH
+    const expPerAction = this.exp
+    const expPH = expPerAction * this.actionsPH
     const costPH = this.cost * this.consumePH
     const cost4MatPH = this.cost4Mat * this.consumePH
     const incomePH = this.income * this.gainPH
@@ -337,6 +338,7 @@ export default abstract class Calculator {
       timeCostFormat: Format.costTime(this.effectiveTimeCost),
       successRateFormat: Format.percent(this.successRate),
       expPH,
+      expPerAction,
       expPHFormat: Format.money(expPH),
       cost4EnhancePHFormat: Format.money(cost4EnhancePH),
       risk,
