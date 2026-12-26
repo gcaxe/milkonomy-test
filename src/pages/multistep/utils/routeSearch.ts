@@ -1012,7 +1012,7 @@ function leaderboard(mode: TaxMode, options: SearchOptions, limits: Limits, post
     const profit = totals.revenue - totals.cost - (mode === "post" ? totals.tax : 0)
     const profitRate = profitRatio(profit, totals.cost)
     const profitPD = perDay(profit, totals.time)
-    // 填写备用项目后，只有算出可做工时才能用最低日利润筛选。利润率始终只看整链。
+    // 填写备用项目后，只有算出可做工时才能用多步最低日利润筛选。利润率始终只看整链。
     if (!(profitRate > options.profitRateMin / 100)) return reject("rate")
     if (!options.standbyPD && profitPD < options.minDaily) return reject("daily")
     const primaryShare = pre?.match.primaryShare ?? primaryTime(parts, options.primary) / totals.time

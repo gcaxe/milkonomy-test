@@ -23,7 +23,7 @@ function handleClose() {
       <div class="announcement-modal">
         <div class="announcement-text">
           <span class="announcement-title">
-            {{ t(announcementConfig.message.title) }}
+            {{ announcementConfig.id }} {{ t(announcementConfig.message.title) }}
             <PolokikiBadge />
           </span>
           <span class="announcement-message">{{ t(announcementConfig.message.content) }}</span>
@@ -35,7 +35,7 @@ function handleClose() {
             class="announcement-link"
             @click="handleClose"
           >
-            {{ announcementConfig.link.text }}
+            {{ t(announcementConfig.link.text) }}
             <span class="link-arrow">→</span>
           </a>
         </div>

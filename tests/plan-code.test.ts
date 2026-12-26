@@ -27,20 +27,13 @@ it("编号表覆盖全部物品和动作，历史编号不可重排或复用", (
   reader.end()
 })
 
-it("兼容旧版压缩配方码及井号后的公会注释", async () => {
+it("停用无版本前缀的压缩码，提示重新生成", async () => {
   const old = "30V54ip7gQpB1mqponP424FhvvtArVyAm0MvT1zst8aXyjOmHglW4qwLKfxVwBzb3VJdncys4sigBniPDNkRnCY00BEn#"
-  const plan = await decodePlanCode(` ${old} 旧码 #太阳石`)
-  expect(plan.rows[0]).toMatchObject({ count: 2.5, hrid: "/items/sunstone" })
-  expect(plan.nodes[0]).toMatchObject({ obtain: "backpack", rowUid: plan.rows[0].uid })
-  const code = await encodePlanCode(plan)
-  expect(code).toMatch(/^02[A-Z0-9]+#$/i)
-  expect(code.length).toBeLessThan(old.length / 2)
-  expect(_compactifyPlan(await decodePlanCode(code))).toEqual(_compactifyPlan(plan))
+  await expect(decodePlanCode(` ${old} 公会注释`).catch(error => planImportMessage(error))).resolves.toBe("旧版配方码已停用，请从蓝图或搜索结果重新生成")
 })
 
-it("从公会消息复制的旧码和 02、03、04 码允许换行、零宽空格和全角注释，仍拒绝错字", async () => {
+it("从公会消息复制的 02、03、04 码允许换行、零宽空格和全角注释，仍拒绝错字", async () => {
   for (const code of [
-    "30V54ip7gQpB1mqponP424FhvvtArVyAm0MvT1zst8aXyjOmHglW4qwLKfxVwBzb3VJdncys4sigBniPDNkRnCY00BEn#",
     "0209PcNQSEMsLsVo0IcidRU2LKdyD6ERZ1OtADbstbXgAVj9Ai80003b9#",
     "030E6y1kOCiXfcH2001nj#",
     "040SAxlKaCiXfcH2006L5gy04ikXtF2r#"
@@ -51,10 +44,8 @@ it("从公会消息复制的旧码和 02、03、04 码允许换行、零宽空�
       expect(_compactifyPlan(await decodePlanCode(copied + suffix))).toEqual(original)
     }
     await expect(decodePlanCode(`${code.slice(0, 5)}，${code.slice(5)}`)).rejects.toThrow()
-    if (code.startsWith("0")) {
-      const wrong = code[6] === "a" ? "b" : "a"
-      await expect(decodePlanCode(`${code.slice(0, 6)}\n${wrong}${code.slice(7)}`)).rejects.toThrow()
-    }
+    const wrong = code[6] === "a" ? "b" : "a"
+    await expect(decodePlanCode(`${code.slice(0, 6)}\n${wrong}${code.slice(7)}`)).rejects.toThrow()
   }
 })
 

@@ -285,7 +285,7 @@ export interface EnhanceRecipeInfo {
   protects: number
   /** 每批（一件）的输入：数量已按期望次数折算 */
   inputs: { hrid: string, count: number, auto: boolean, level: number, position: "top" | "left" | "right" }[]
-  /** 自动消耗的茶，独立于连线，保持旧配方码的引脚顺序。 */
+  /** 自动消耗的茶，独立于连线，不占用配方连线的引脚编号。 */
   tea: { hrid: string, count: number, auto: true, level: number }[]
   /** 每批的输出 */
   outputs: { hrid: string, count: number, level: number }[]

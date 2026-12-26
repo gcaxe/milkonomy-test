@@ -306,7 +306,7 @@ async function start() {
         <el-form-item v-if="!enhancing && f.sharedOutputs" :label="t('分支目标产物')">
           <el-select-v2 v-model="f.branchTarget" :options="branchTargets" clearable filterable :filter-method="filterBranchTargets" :placeholder="t('不限，可输入名称或拼音')" @visible-change="filterBranchTargets('')" />
         </el-form-item>
-        <el-form-item :label="t('最低日利润（M）')">
+        <el-form-item :label="t('多步最低日利润（M）')">
           <el-input-number v-model="f.minDailyM" :min="0" :controls="false" />
         </el-form-item>
         <el-form-item :label="t('利润率下限（%，不含）')">

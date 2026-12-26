@@ -10,8 +10,76 @@ const { locale, t } = useI18n()
     <h2 class="changelog-header">
       {{ t("更新日志") }}<PolokikiBadge />
     </h2>
-    <!-- ================== v2.9.0 ================== -->
+    <!-- ================== v2.9.1 ================== -->
     <details open>
+      <summary style="cursor:pointer;font-weight:bold;font-size:18px;margin:16px 0 8px">
+        v2.9.1 — 2026-12-26
+      </summary>
+      <div style="padding-left:16px">
+        <template v-if="locale !== 'en'">
+          <p><strong>一、多步配方搜索</strong></p>
+          <ul>
+            <li>税前、税后两榜的「最低日利润」更名为「多步最低日利润」。整条路线达到下限即可，中间步骤可以亏损。比如把贤者之石制成碎片再转化，若只有制造这一步低于「单步税前日利润分界线」，将「允许低于分界线的步数」设为 1 即可保留这种组合。</li>
+            <li>税后页显示并使用当前装配预设，取消职业选择。从税前页切过来时，主辅修、主修工时占比和强化等级等条件不会限制新搜索。切回税前页仍能使用原来的职业设置。</li>
+            <li>税后页默认勾选「排除技能书」和「排除成交量不足 1 小时的配方」，可分别关闭。前者检查外购、内部供料和产出。搜索多根路线时也会比较符合条件的其他分支。展开「未入榜原因」可分别查看两项筛掉的路线数。</li>
+          </ul>
+          <p><strong>二、成交量能否支撑加工</strong></p>
+          <ul>
+            <li>选起始物品、填写限购数量时可查看估算日成交量。展开路线后，按资金和货量能支撑的工时，查看实际需要外购和出售的数量各占全服日成交量的多少。历史成交量不代表当前挂单量，手填限购仍然有效。</li>
+            <li>搜索和体检按物品、强化等级统计近 24 小时的成交量。同一小时只计一次，有完整行情但没成交记 0，缺报跳过。有至少 3 个小时的样本时用小时均值乘 24，样本不足时用最近 1 小时乘 24，没有数据时显示「—」。</li>
+            <li>税后成交量筛选先抵扣内部供料，再把加工 1 小时的外购量和出售量分别与全服估算日成交量比较。任一项超过日成交量就排除该路线。有效样本不足 3 个小时的物品跳过这项检查。</li>
+          </ul>
+          <p><strong>三、多步路线体检</strong></p>
+          <ul>
+            <li>分步归因统一以各步单做时左买、右卖扣税为基准。每步按总价值分别选出占比最高的核心原料和核心产物。核心原料由上游供应时列出「右买价差」，核心产物交给下游时列出「右卖免税」。只调整实际自用量，非核心连线另列。</li>
+            <li>「利润方差与资金区间」默认展开，未模拟时用「—」占位。点击「模拟整批收益」后才计算利润区间、亏损概率与目标达标率所需的备料资金。模拟按固定报价估算，未计行情波动和成交等待时间。</li>
+          </ul>
+          <p><strong>四、游戏数据、符石与装配</strong></p>
+          <ul>
+            <li>感谢 <a href="https://github.com/Polokikiki/Milkonomy/commit/229bbc6576e4addd4c3b682b69a94db9ba637072" target="_blank" rel="noopener noreferrer">Polokikiki / Milkonomy v3.1.0</a>。同步游戏数据至 v1.20261223.0，新增 62 种物品、35 个制作与冲泡配方、129 个炼金配方，另有 18 件可强化物品和 3 个采集动作。同步图标、翻译和采集时的稀有伴生资源。</li>
+            <li>预设可配置腰带和符石。符石计算器支持选择目标词条和最低等级，比较不同做法的命中率、平均次数和成本。搜索与蓝图计入「招财」的免税金币，整批模拟计入「招财」和「节用」，强化也按「节用」折算保护材料消耗。</li>
+            <li>首页增加「经验 / 次」，首页和打野工具共用 1 至 24 小时的成交量窗口。修复强化、分解页面恢复上次装备和切换预设后成本未刷新的问题。游戏数据更新后，即使行情时间未变，也会刷新转化掉落、增益和自制成本。</li>
+          </ul>
+          <p><strong>五、配方码</strong></p>
+          <ul>
+            <li>蓝图和体检支持当前生成的 02、03、04 配方码。无版本前缀的旧版压缩码已停用。若转化产物已变化，请从本地蓝图或搜索结果重新生成配方码。本地保存的蓝图仍可读取，并会按物品补齐新增的转化产物。</li>
+          </ul>
+        </template>
+        <template v-else>
+          <p><strong>1. Multi-step recipe search</strong></p>
+          <ul>
+            <li>The minimum daily profit filter now says “Min. multi-step daily profit” in both rankings. The whole route can meet the minimum exactly. If turning a Philosopher’s Stone into shards is the only step below the pre-tax cutoff, allow one such step to keep that combination eligible even when crafting the shards loses money.</li>
+            <li>After-tax search shows and uses your selected loadout. A new search ignores profession, time share and enhancement settings from the pre-tax page. Your pre-tax settings are saved when you switch back.</li>
+            <li>After-tax search excludes skill books and routes with too little trading volume for one hour by default. You can turn off either filter. The skill book filter checks purchases, internal transfers and outputs. Multi-root search considers alternative branches that pass both filters. See how many routes each filter excluded in the results.</li>
+          </ul>
+          <p><strong>2. Trading volume</strong></p>
+          <ul>
+            <li>See estimated daily volume when selecting a starting item or setting a purchase limit. Expand a route to see what share of market volume you would buy and sell over the hours your funds and materials allow. Historical volume cannot tell you how much is available now. Your purchase limits still apply.</li>
+            <li>Search and checkup count each hour once per item and enhancement level over the last 24 hours. A complete snapshot with no trades counts as zero. Missing hours are skipped. With at least three samples, daily volume is the hourly average times 24. Otherwise it is the latest available hour times 24, or a dash if no data is available.</li>
+            <li>After internal transfers, the after-tax volume filter compares one hour of purchases and sales separately against estimated daily market volume. If either exceeds that volume the route is excluded. Items with fewer than three hourly samples are skipped.</li>
+          </ul>
+          <p><strong>3. Route checkup</strong></p>
+          <ul>
+            <li>Each step starts with the cost of buying at the ask and selling at the bid after tax. Checkup selects the highest-value input and output separately. It shows bid savings for the main input supplied upstream and tax saved on the main output used downstream. Only quantities actually transferred count. Other transfers are listed separately.</li>
+            <li>The profit variance and funding panel opens by default. Dashes remain until you run a batch simulation to estimate profit ranges, loss probability and the funds needed for your target probability. Estimates use fixed prices and exclude delays in filling orders.</li>
+          </ul>
+          <p><strong>4. Game data, talismans and loadouts</strong></p>
+          <ul>
+            <li>Thanks to <a href="https://github.com/Polokikiki/Milkonomy/commit/229bbc6576e4addd4c3b682b69a94db9ba637072" target="_blank" rel="noopener noreferrer">Polokikiki / Milkonomy v3.1.0</a> for the updates. Game data v1.20261223.0 adds 62 items, 35 crafting and brewing recipes, 129 alchemy recipes, 18 enhanceable items and three gathering actions. Icons, translations and rare gathering drops are updated.</li>
+            <li>Equip belts and talismans in presets. Choose a modifier and minimum grade in the talisman calculator to compare success rates, average attempts and costs. Search and blueprints count tax-free coins from Prosperity. Batch simulations account for Prosperity and Conservation. Enhancement costs reflect protection materials saved by Conservation.</li>
+            <li>The dashboard shows XP per action and shares a 1–24 hour volume window with the jungle tool. Enhancement and dismantling tools now restore equipment and update costs after preset changes. Game updates refresh transmutation drops, buffs and crafting costs even when the market timestamp stays the same.</li>
+          </ul>
+          <p><strong>5. Recipe codes</strong></p>
+          <ul>
+            <li>Blueprints and checkup accept current 02, 03 and 04 codes. Regenerate unversioned compressed codes and codes with outdated transmutation outputs from a saved blueprint or search result. Locally saved blueprints still load and gain any new transmutation outputs automatically.</li>
+          </ul>
+        </template>
+      </div>
+    </details>
+
+    <hr>
+    <!-- ================== v2.9.0 ================== -->
+    <details>
       <summary style="cursor:pointer;font-weight:bold;font-size:18px;margin:16px 0 8px">
         v2.9.0 — 2026-12-23
       </summary>
