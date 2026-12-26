@@ -1,6 +1,6 @@
 <script lang="ts" setup>
 import type { MultistepPlan } from "../types"
-import type { BalanceResult, BalanceStep } from "../utils/balance"
+import type { BalanceResult } from "../utils/balance"
 import type { SupplyLimits } from "../utils/supplies"
 import ItemIcon from "@@/components/ItemIcon/index.vue"
 import * as Format from "@@/utils/format"
@@ -21,7 +21,9 @@ import { planImportMessage } from "../utils/planImportError"
 import { loadRecipes } from "../utils/planStore"
 import { upgradeTransmuteOutputs } from "../utils/transmuteUpgrade"
 import { planSupplies, withStandby } from "../utils/supplies"
+import AttributionPanel from "./AttributionPanel.vue"
 import RiskPanel from "./RiskPanel.vue"
+import { estimateDailyVolume } from "./volume"
 
 // 触发 player store 初始化（buffs/装备/等级），配平计算与多步蓝图同源
 const player = usePlayerStore()
@@ -34,7 +36,6 @@ const ready = computed(() => !!gameStore.gameData && !!gameStore.marketData)
 const { t } = useI18n()
 const plans = ref<MultistepPlan[]>([])
 const selectedName = ref("")
-const viewMode = ref<"standalone" | "chain">("chain")
 const codeInput = ref("")
 const codeLoading = ref(false)
 const result = ref<BalanceResult | null>(null)
@@ -158,57 +159,6 @@ function costTime(n: number | null | undefined) {
   return Format.costTime(n)
 }
 
-/** 时间占比条宽度 */
-function shareWidth(step: BalanceStep) {
-  return `${Math.min(100, Math.max(0, step.share * 100))}%`
-}
-
-function stepStatus(step: BalanceStep) {
-  if (step.standaloneDailyProfit == null) return "unknown"
-  if (step.standaloneDailyProfit >= 0) return "positive"
-  return step.share <= 0.05 ? "loss-small" : "loss"
-}
-
-function statusText(step: BalanceStep) {
-  switch (stepStatus(step)) {
-    case "positive": return t("正利润")
-    case "loss-small": return t("亏损但占比小")
-    case "loss": return t("亏损")
-    default: return t("未拆分")
-  }
-}
-
-function statusType(step: BalanceStep) {
-  switch (stepStatus(step)) {
-    case "positive": return "success"
-    case "loss-small": return "warning"
-    case "loss": return "danger"
-    default: return "info"
-  }
-}
-
-function chainRoleText(step: BalanceStep) {
-  if (step.chainContributionDaily == null) return t("未拆分")
-  return step.chainContributionDaily >= 0 ? t("利润中心") : t("成本中心")
-}
-
-function chainRoleType(step: BalanceStep) {
-  if (step.chainContributionDaily == null) return "info"
-  return step.chainContributionDaily >= 0 ? "success" : "warning"
-}
-
-const steps = computed(() => result.value?.steps ?? [])
-const negativeSteps = computed(() => steps.value.filter(s => s.standaloneDailyProfit != null && s.standaloneDailyProfit < 0))
-const negativeContribution = computed(() => negativeSteps.value.reduce((acc, s) => acc + (s.contributionDaily ?? 0), 0))
-const attributionSum = computed(() => steps.value.reduce((acc, s) => acc + (s.contributionDaily ?? 0), 0))
-const attributionGap = computed(() => (result.value?.dailyProfit ?? 0) - attributionSum.value)
-const chainSum = computed(() => steps.value.reduce((acc, s) => acc + (s.chainContributionDaily ?? 0), 0))
-const chainGap = computed(() => (result.value?.dailyProfit ?? 0) - chainSum.value)
-const maxLossStep = computed(() => negativeSteps.value.reduce<BalanceStep | null>((min, s) => {
-  if (!min) return s
-  return (s.standaloneDailyProfit ?? 0) < (min.standaloneDailyProfit ?? 0) ? s : min
-}, null))
-
 const batchesPerDay = computed(() => {
   const t = result.value?.totalTime ?? 0
   return t > 0 ? (86400 * 1e9) / t : 0
@@ -222,34 +172,18 @@ interface LeafRow {
   perBatch: number
   perDay: number
   volumeDay: number | null
-  volumeSource: "history" | "current" | "none"
-  volumeHours: number
+  volumeSamples: number
   coverage: number | null
   revenueDay: number
 }
 
-/** 优先用近 24h 成交量历史（均值 ×24）；历史不足时退回 1h×24。 */
-function volumeInfo(hrid: string, level: number): { day: number | null, source: "history" | "current" | "none", hours: number } {
-  const key = `${hrid}@${level}`
-  const now = gameStore.marketData?.timestamp ?? 0
-  const entries = (gameStore.volHistory ?? [])
-    .filter(e => e.ts > now - 86400 && e.ts <= now && e.v?.[key] >= 0)
-    .slice(-24)
-  if (entries.length >= 3) {
-    const sum = entries.reduce((acc, e) => acc + e.v[key], 0)
-    return { day: (sum / entries.length) * 24, source: "history", hours: entries.length }
-  }
-  const current = getPriceOf(hrid, level).vol
-  if (typeof current === "number" && current >= 0) {
-    return { day: current * 24, source: "current", hours: 1 }
-  }
-  return { day: null, source: "none", hours: 0 }
+function volumeInfo(hrid: string, level: number) {
+  return estimateDailyVolume(gameStore.volHistory, gameStore.marketData?.timestamp ?? 0, `${hrid}@${level}`, getPriceOf(hrid, level).vol)
 }
 
-function volumeSourceText(row: Pick<LeafRow, "volumeSource" | "volumeHours">) {
-  if (row.volumeSource === "history") return t("近{0}h均值", [String(row.volumeHours)])
-  if (row.volumeSource === "current") return t("1h×24")
-  return "—"
+function volumeSourceText(samples: number) {
+  if (samples === 0) return "—"
+  return samples === 1 ? t("1h × 24") : t("{0} 条均值 × 24", [samples])
 }
 
 const leafRows = computed<LeafRow[]>(() => {
@@ -263,8 +197,7 @@ const leafRows = computed<LeafRow[]>(() => {
       ...output,
       name: itemName(hrid),
       volumeDay: volume.day,
-      volumeSource: volume.source,
-      volumeHours: volume.hours,
+      volumeSamples: volume.samples,
       coverage: keep || !volume.day ? null : perDay / volume.day
     }
   })
@@ -277,8 +210,7 @@ const shoppingRows = computed(() => supply.value.items.map((item) => {
   return {
     ...item,
     volumeDay: volume?.day,
-    volumeSource: volume?.source ?? "none",
-    volumeHours: volume?.hours ?? 0,
+    volumeSamples: volume?.samples ?? 0,
     bottleneck: supply.value.limiting.includes(item.key)
   }
 }))
@@ -317,7 +249,7 @@ function leafTagText(row: LeafRow) {
     <div class="page-head">
       <h1>{{ t('多步路线体检') }}</h1>
       <p class="sub-title">
-        {{ t('把一条多步配方拆成「满负荷日利润 + 时间占比 + 折算日贡献」，重点看亏损步骤是不是只是成本中心。') }}
+        {{ t('看每步自用原料省下的价差和卖出税，再检查资金、货量和整批利润波动。') }}
       </p>
     </div>
 
@@ -509,7 +441,7 @@ function leafTagText(row: LeafRow) {
           <el-table-column :label="t('估算日成交量')" min-width="160" align="right">
             <template #default="{ row }">
               <span :class="{ negative: row.volumeDay != null && row.volumeDay < row.perDay }">{{ number(row.volumeDay) }}</span>
-              <small v-if="row.volumeDay != null"> · {{ volumeSourceText(row) }}</small>
+              <small v-if="row.volumeDay != null"> · {{ volumeSourceText(row.volumeSamples) }}</small>
             </template>
           </el-table-column>
           <el-table-column :label="t('可购数量')" min-width="150" align="right">
@@ -528,6 +460,7 @@ function leafTagText(row: LeafRow) {
           </el-table-column>
         </el-table>
         <p class="footnote">
+          {{ t('同一物品和强化等级，近 24 小时有至少 3 条记录时取小时均值乘 24，否则用最近可用的单小时成交量乘 24。缺失不算零成交。') }}
           {{ t('只统计外购、茶和金币，背包原料不占采购预算。成交量仅供参考，填写可购数量才会限制工时。') }}
         </p>
         <p class="footnote">
@@ -535,122 +468,8 @@ function leafTagText(row: LeafRow) {
         </p>
       </el-card>
 
+      <AttributionPanel v-if="analyzedPlan" :plan="analyzedPlan" :result="result" />
       <RiskPanel v-if="analyzedPlan" :plan="analyzedPlan" :result="result" :limits="limits" :batches="batchesPerDay * supply.fraction" />
-
-      <el-card class="mb-4">
-        <template #header>
-          <div class="card-head">
-            <span>{{ t('分步归因') }}</span>
-            <div class="head-actions">
-              <el-radio-group v-model="viewMode" size="small">
-                <el-radio-button label="standalone">
-                  {{ t('独立口径') }}
-                </el-radio-button>
-                <el-radio-button label="chain">
-                  {{ t('链内口径') }}
-                </el-radio-button>
-              </el-radio-group>
-              <span class="hint">{{ t('独立口径看单步满负荷；链内口径看对整条链的实际贡献') }}</span>
-            </div>
-          </div>
-        </template>
-        <el-table :data="steps" size="small" style="width: 100%">
-          <el-table-column :label="t('处理物品')" min-width="170">
-            <template #default="{ row }">
-              <div class="item-cell">
-                <ItemIcon :hrid="row.mainHrid" :width="22" :height="22" />
-                <span>{{ itemName(row.mainHrid) }}</span>
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column :label="t('动作')" min-width="140">
-            <template #default="{ row }">
-              {{ row.actionLabel }}
-            </template>
-          </el-table-column>
-          <el-table-column :label="t('动作次数')" align="right" width="95">
-            <template #default="{ row }">
-              {{ number(row.actions, 3) }}
-            </template>
-          </el-table-column>
-          <el-table-column :label="t('批次耗时')" align="right" width="110">
-            <template #default="{ row }">
-              {{ costTime(row.batchTime) }}
-            </template>
-          </el-table-column>
-          <el-table-column :label="t('时间占比')" min-width="170">
-            <template #default="{ row }">
-              <div class="share-cell">
-                <div class="share-bar">
-                  <div class="share-fill" :style="{ width: shareWidth(row) }" />
-                </div>
-                <span>{{ percent(row.share) }}</span>
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column v-if="viewMode === 'standalone'" :label="t('满负荷日利润')" align="right" min-width="130">
-            <template #default="{ row }">
-              <span :class="{ negative: (row.standaloneDailyProfit ?? 0) < 0 }">
-                {{ money(row.standaloneDailyProfit) }}
-              </span>
-            </template>
-          </el-table-column>
-          <el-table-column v-if="viewMode === 'standalone'" :label="t('折算日贡献')" align="right" min-width="130">
-            <template #default="{ row }">
-              <span :class="{ negative: (row.contributionDaily ?? 0) < 0 }">
-                {{ money(row.contributionDaily) }}
-              </span>
-            </template>
-          </el-table-column>
-          <el-table-column v-if="viewMode === 'chain'" :label="t('链内收入')" align="right" min-width="130">
-            <template #default="{ row }">
-              {{ money(row.chainRevenue) }}
-            </template>
-          </el-table-column>
-          <el-table-column v-if="viewMode === 'chain'" :label="t('链内投入')" align="right" min-width="130">
-            <template #default="{ row }">
-              <span :class="{ negative: (row.chainInputCost ?? 0) > 0 }">
-                {{ money(row.chainInputCost) }}
-              </span>
-            </template>
-          </el-table-column>
-          <el-table-column v-if="viewMode === 'chain'" :label="t('链内贡献/天')" align="right" min-width="130">
-            <template #default="{ row }">
-              <span :class="{ negative: (row.chainContributionDaily ?? 0) < 0 }">
-                {{ money(row.chainContributionDaily) }}
-              </span>
-            </template>
-          </el-table-column>
-          <el-table-column v-if="viewMode === 'standalone'" :label="t('判断')" width="120">
-            <template #default="{ row }">
-              <el-tag :type="statusType(row)" size="small">
-                {{ statusText(row) }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column v-if="viewMode === 'chain'" :label="t('链内角色')" width="120">
-            <template #default="{ row }">
-              <el-tag :type="chainRoleType(row)" size="small">
-                {{ chainRoleText(row) }}
-              </el-tag>
-            </template>
-          </el-table-column>
-        </el-table>
-        <div class="footnote">
-          <template v-if="viewMode === 'standalone'">
-            {{ t('独立口径合计') }}：{{ money(attributionSum) }}；
-            {{ t('实际链日利润') }}：{{ money(result.dailyProfit) }}；
-            {{ t('差额') }}：{{ money(attributionGap) }}。
-            {{ t('差额来自内部转移、税与强化节点：独立口径用于解释单步满负荷，实际日利润以链路合计为准。') }}
-          </template>
-          <template v-else>
-            {{ t('链内口径合计') }}：{{ money(chainSum) }}；
-            {{ t('实际链日利润') }}：{{ money(result.dailyProfit) }}；
-            {{ t('差额') }}：{{ money(chainGap) }}。
-            {{ t('中间品内部转移免税，出售时扣税，金币和保留产物免税。差额按实际买卖量结算。') }}
-          </template>
-        </div>
-      </el-card>
 
       <el-card class="mb-4">
         <template #header>
@@ -672,44 +491,8 @@ function leafTagText(row: LeafRow) {
       <el-card class="mb-4">
         <template #header>
           <div class="card-head">
-            <span>{{ t('结论') }}</span>
-          </div>
-        </template>
-        <p>
-          {{ t('这条链的日利润为') }}
-          <strong :class="{ negative: (result.dailyProfit ?? 0) < 0 }">{{ money(result.dailyProfit) }}</strong>，
-          {{ t('利润率为') }} <strong>{{ percent(result.profitRate) }}</strong>，
-          {{ t('单批耗时') }} <strong>{{ costTime(result.totalTime) }}</strong>。
-        </p>
-        <template v-if="negativeSteps.length">
-          <p>
-            {{ t('有') }} <strong>{{ negativeSteps.length }}</strong> {{ t('个步骤满负荷日利润为负；按时间占比折算后合计') }}
-            <strong class="negative">{{ money(negativeContribution) }}</strong>{{ t('/天') }}。
-            <template v-if="maxLossStep">
-              {{ t('最大亏损步骤是') }}
-              <strong>{{ itemName(maxLossStep.mainHrid) }} · {{ maxLossStep.actionLabel }}</strong>，
-              {{ t('满负荷') }} {{ money(maxLossStep.standaloneDailyProfit) }}{{ t('/天') }}，
-              {{ t('但只占') }} {{ percent(maxLossStep.share) }} {{ t('时间，折算贡献') }}
-              {{ money(maxLossStep.contributionDaily) }}{{ t('/天') }}。
-            </template>
-          </p>
-          <p class="explain">
-            {{ t('负利润步骤不等于整条链亏损：它可能是把外部原料变成下游必需中间品的成本中心。只要它的时间占比小、产出被下游高价产物吸收，整条链仍然可以成立。') }}
-          </p>
-        </template>
-        <p v-else class="explain">
-          {{ t('已拆分的步骤中未发现满负荷亏损。') }}
-        </p>
-        <p v-if="viewMode === 'chain'" class="explain">
-          {{ t('链内口径下，负贡献步骤是成本中心：它创造的价值（叶子+内部转移收入）低于投入（外部+内部转移+隐藏成本）；正贡献步骤是利润中心。') }}
-        </p>
-      </el-card>
-
-      <el-card class="mb-4">
-        <template #header>
-          <div class="card-head">
             <span>{{ t('最终叶子与产能') }}</span>
-            <span class="hint">{{ t('优先用近 24h 成交量历史求日均×24；历史不足时退回 1h×24；覆盖率高说明理论日利润会被成交量卡住') }}</span>
+            <span class="hint">{{ t('同一物品和强化等级，近 24 小时有至少 3 条记录时取小时均值乘 24，否则用最近可用的单小时成交量乘 24。缺失不算零成交。') }}</span>
           </div>
         </template>
         <el-table :data="leafRows" size="small" style="width: 100%">
@@ -734,12 +517,12 @@ function leafTagText(row: LeafRow) {
               {{ number(row.perDay, 1) }}
             </template>
           </el-table-column>
-          <el-table-column :label="t('数据口径')" align="center" min-width="110">
+          <el-table-column :label="t('成交量样本')" align="center" min-width="140">
             <template #default="{ row }">
-              {{ volumeSourceText(row) }}
+              {{ volumeSourceText(row.volumeSamples) }}
             </template>
           </el-table-column>
-          <el-table-column :label="t('日成交量（近24h优先）')" align="right" min-width="150">
+          <el-table-column :label="t('估算日成交量')" align="right" min-width="150">
             <template #default="{ row }">
               {{ row.volumeDay == null ? '—' : number(row.volumeDay, 0) }}
             </template>
@@ -771,12 +554,9 @@ function leafTagText(row: LeafRow) {
           </div>
         </template>
         <ol class="guide">
-          <li>{{ t('「满负荷日利润」是假设这一步单独跑 24 小时；为负不代表整条链亏。') }}</li>
-          <li>{{ t('折算日贡献等于满负荷日利润乘以时间占比。整条路线的日利润请看链内口径。') }}</li>
-          <li>{{ t('负利润步骤只要时间占比小、产出被下游使用，就可能是成本中心，而不是应该删掉的步骤。') }}</li>
+          <li>{{ t('单做亏损的步骤仍可能让整条路线盈利。比较时请同时看时间占比、少付的买入价差和省下的卖出税。') }}</li>
           <li>{{ t('最终叶子看「占成交量」：超过 30% 就要小心，超过 100% 说明理论日利润卖不出去。') }}</li>
           <li>{{ t('日利润是「叶子税后收入 − 外部投入」，没有把中间品库存占用算进分母；要做资金回报率，需要另加中间品占用。') }}</li>
-          <li>{{ t('强化节点暂不拆分独立盈亏，强化收益请看强化计算页。') }}</li>
         </ol>
       </el-card>
     </template>
@@ -878,37 +658,10 @@ function leafTagText(row: LeafRow) {
   font-weight: 400;
 }
 
-.head-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
-
 .item-cell {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-.share-cell {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.share-bar {
-  flex: 1;
-  height: 8px;
-  overflow: hidden;
-  background: var(--el-fill-color-darker);
-  border-radius: 4px;
-}
-
-.share-fill {
-  height: 100%;
-  background: var(--el-color-primary);
-  border-radius: 4px;
 }
 
 .footnote {
@@ -916,11 +669,6 @@ function leafTagText(row: LeafRow) {
   color: var(--el-text-color-secondary);
   font-size: 12px;
   line-height: 1.8;
-}
-
-.explain {
-  color: var(--el-text-color-regular);
-  line-height: 1.9;
 }
 
 .guide {

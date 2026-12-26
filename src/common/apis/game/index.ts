@@ -58,9 +58,9 @@ export function getMarketDataApi() {
   const res = game.marketData
   return res!
 }
-const SPECIAL_PRICE: Record<string, () => MarketItemPrice> = {
-  "/items/cowbell": () => {
-    const bag = getPriceOf("/items/bag_of_10_cowbells")
+const SPECIAL_PRICE: Record<string, (buy: PriceStatus, sell: PriceStatus) => MarketItemPrice> = {
+  "/items/cowbell": (buy, sell) => {
+    const bag = getPriceOf("/items/bag_of_10_cowbells", 0, buy, sell)
     // 无市价时 ask/bid 为 -1，-1/10 是 truthy 会漏过 || 兜底，必须显式判断
     return {
       ask: bag.ask > 0 ? bag.ask / 10 : 40000,
@@ -250,12 +250,13 @@ export function getPriceOf(hrid: string, level: number = 0, buyStatus: PriceStat
   if (_priceCache[cacheKey]) {
     return _priceCache[cacheKey]
   }
+  // 衍生报价必须把请求的买卖侧传到内容物，否则左买右卖基准会被当前页面的报价设置污染。
   if (SPECIAL_PRICE[hrid]) {
-    _priceCache[cacheKey] = SPECIAL_PRICE[hrid]()
+    _priceCache[cacheKey] = SPECIAL_PRICE[hrid](buyStatus, sellStatus)
     return _priceCache[cacheKey]
   }
   if (isLoot(hrid) && hrid !== "/items/bag_of_10_cowbells") {
-    _priceCache[cacheKey] = getLootPrice(hrid)
+    _priceCache[cacheKey] = getLootPrice(hrid, buyStatus, sellStatus)
     return _priceCache[cacheKey]
   }
   const shopItem = getGameDataApi().shopItemDetailMap[`/shop_items/${item.hrid.split("/").pop()}`]
@@ -276,12 +277,12 @@ function isLoot(hrid: string) {
   return getItemDetailOf(hrid).categoryHrid === "/item_categories/loot"
 }
 
-function getLootPrice(hrid: string): MarketItemPrice {
+function getLootPrice(hrid: string, buyStatus: PriceStatus, sellStatus: PriceStatus): MarketItemPrice {
   const drop = getGameDataApi().openableLootDropMap[hrid]
   if (!drop) return { ask: -1, bid: -1, avg: -1, vol: -1 }
   return drop.reduce((acc, cur) => {
     const count = (cur.maxCount + cur.minCount) / 2
-    const item = getPriceOf(cur.itemHrid)
+    const item = getPriceOf(cur.itemHrid, 0, buyStatus, sellStatus)
     acc.ask += item.ask * count * cur.dropRate
     acc.bid += item.bid * count * cur.dropRate
     return acc
