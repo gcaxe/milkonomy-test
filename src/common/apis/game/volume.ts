@@ -1,4 +1,4 @@
-import type { VolSnapshot } from "~/market"
+import type { MarketData, VolSnapshot } from "~/market"
 
 function valid(value: number | undefined): value is number {
   return value != null && value >= 0 && Number.isFinite(value)
@@ -39,6 +39,15 @@ export function sampleVolume(history: VolSnapshot[], now: number, key: string, c
     }
   }
   return { sum, samples, latest }
+}
+
+/** 同一物品、同一强化等级，按行情时间戳取整小时快照。旧缓存回填的成交量不代表本小时有成交。 */
+export function marketVolumeSamples(market: MarketData | null, history: VolSnapshot[], hrid: string, level: number, hours: number) {
+  const key = `${hrid}@${level}`
+  const raw = market?.feedVol
+  const listed = market?.marketData?.[hrid]?.[level]
+  const current = raw?.[key] ?? (listed && raw ? 0 : undefined)
+  return sampleVolume(history, market?.timestamp ?? 0, key, current, hours)
 }
 
 export function estimateDailyVolume({ sum, samples, latest }: ReturnType<typeof sampleVolume>) {

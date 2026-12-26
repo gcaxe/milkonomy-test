@@ -1,7 +1,9 @@
 import type { Match, SearchOptions, SearchProgress, Step, TaxMode } from "./routeSearch"
+import { toRaw } from "vue"
 import { getGameDataApi } from "@/common/apis/game"
+import { estimateDailyVolume, marketVolumeSamples } from "@/common/apis/game/volume"
 import { SELL_TAX_FACTOR } from "@/common/constants/market"
-import { COIN_HRID } from "@/pinia/stores/game"
+import { COIN_HRID, useGameStoreOutside } from "@/pinia/stores/game"
 import { balanceAndMutate, multistepPrice } from "./balance"
 import { buildPlan } from "./planGraph"
 import { buildMultistepCalculator, findProducingActionOf, getAlchemyActionOptionsOf, getFuncOutputPins, getProtectionOptionsOf, prosperityOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB } from "./recipes"
@@ -91,6 +93,25 @@ function enhanceSteps(hrid: string, levels: NonNullable<SearchOptions["enhance"]
     if (!limited.has(item.hrid)) break
   }
   return variants
+}
+
+/** 税后只搜未强化配方。按物品分类收集技能书，成交量沿用体检的完整小时样本。 */
+export function postMarketFilters(excludeBooks: boolean, excludeLowVolume: boolean) {
+  if (!excludeBooks && !excludeLowVolume) return {}
+  // 游戏数据和行情快照整体替换。只追踪这三处引用，避免为每件物品的 24 个小时建立响应式依赖。
+  const store = useGameStoreOutside()
+  const items = toRaw(store.gameData)?.itemDetailMap ?? {}
+  const market = toRaw(store.marketData)
+  const history = toRaw(store.volHistory)
+  const postBooks: string[] | undefined = excludeBooks ? [] : undefined
+  const postDailyVolumes: Record<string, number> | undefined = excludeLowVolume ? {} : undefined
+  for (const item of Object.values(items)) {
+    if (item.categoryHrid === "/item_categories/ability_book") postBooks?.push(item.hrid)
+    if (!postDailyVolumes || !item.isTradable || item.hrid === COIN_HRID) continue
+    const { day, samples } = estimateDailyVolume(marketVolumeSamples(market, history, item.hrid, 0, 24))
+    if (samples >= 3 && day != null) postDailyVolumes[item.hrid] = day
+  }
+  return { postBooks, postDailyVolumes: postDailyVolumes && Object.keys(postDailyVolumes).length ? postDailyVolumes : undefined }
 }
 
 /** 每次搜索只解析一次各加工动作，不跨行情、装配、手动价或买卖档位复用价格。 */

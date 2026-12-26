@@ -44,6 +44,9 @@ export interface SearchOptions extends PurchaseLimits {
   excludeEquipment: boolean
   excludeCharms: boolean
   excludeItems: string[]
+  /** 仅税后榜。来自当前游戏数据的技能书清单和有足够样本的物品日成交量。 */
+  postBooks?: string[]
+  postDailyVolumes?: Record<string, number>
 }
 
 interface Totals {
@@ -570,8 +573,65 @@ function indexBranches(indexed: IndexedStep[], options: SearchOptions, limits: L
   return { materials, order, used, indexed, limits }
 }
 
+type PostFilter = (candidate: Candidate) => "books" | "volume" | undefined
+
+/** 每轮只建一次索引。税前保留产物，无需用税后的买卖量筛选。 */
+function createPostFilter(steps: Step[], options: SearchOptions): PostFilter | undefined {
+  const volumes = options.postDailyVolumes
+  const books = new Set(options.postBooks)
+  if (!books.size && !volumes) return
+  const bookSteps = new Set<Step>()
+  if (books.size) {
+    for (const step of steps) {
+      if (books.has(step.mainItemHrid) || step.inputs.some(i => books.has(i.hrid) && i.count > 0)
+        || step.outputs.some(o => books.has(o.hrid) && o.count > 0)) {
+        bookSteps.add(step)
+      }
+    }
+  }
+  // 同品种跨步骤合计。买卖分开，只扣除图中实际交付的数量，不假设未连线也会自用。
+  const amounts = new Map<string, number>()
+  function exceeds(hrid: string, amount: number, time: number) {
+    const day = volumes?.[hrid]
+    if (day == null || !(amount > 0)) return false
+    const total = (amounts.get(hrid) ?? 0) + amount
+    amounts.set(hrid, total)
+    return quantityDifference(total * 3600e9 / time, day) > 0
+  }
+  return ({ parts, extra, totals }) => {
+    if (bookSteps.size && parts.some(n => bookSteps.has(n.step))) return "books"
+    if (!volumes) return
+    amounts.clear()
+    for (let c = 0; c < parts.length; c++) {
+      const { actions, step } = parts[c]
+      for (let i = 0; i < step.inputs.length; i++) {
+        const item = step.inputs[i]
+        if (parts.some(n => n.consumer === c && n.input === i)) continue
+        const link = extra.find(e => e.consumer === c && e.input === i)
+        if (exceeds(item.hrid, externalAmount(actions * item.count, parts, link), totals.time)) return "volume"
+      }
+    }
+    amounts.clear()
+    for (let p = 0; p < parts.length; p++) {
+      const { actions, step, consumer, output } = parts[p]
+      for (let i = 0; i < step.outputs.length; i++) {
+        if (consumer >= 0 && output === i) continue
+        const item = step.outputs[i]
+        const link = extra.find(e => e.producer === p && e.output === i)
+        let sold = actions * item.count
+        if (link) {
+          if (!link.rainbow) continue
+          const to = parts[link.consumer]
+          sold = quantityDifference(sold, to.actions * to.step.inputs[link.input].count)
+        }
+        if (exceeds(item.hrid, sold, totals.time)) return "volume"
+      }
+    }
+  }
+}
+
 /** 独立比较普通分支与共用分支，避免以外购成本淘汰共用后才可行的配方。 */
-function branchRanking(options: SearchOptions, limits: Limits) {
+function branchRanking(options: SearchOptions, limits: Limits, postFilter?: PostFilter) {
   let bestPre: Candidate | undefined
   let bestPost: Candidate | undefined
   let preFloor = -Infinity
@@ -629,7 +689,8 @@ function branchRanking(options: SearchOptions, limits: Limits) {
       preFloor = pre
       bestPre = branch
     }
-    if (usePost) {
+    // 被税后条件挡住的高利润分支不能抬高入榜门槛，仍允许它参与税前排名。
+    if (usePost && !postFilter?.(branch)) {
       postFloor = post
       bestPost = branch
     }
@@ -748,7 +809,7 @@ function swapBranchSupply(base: Candidate, parent: Candidate, entry: Consumer, a
 }
 
 /** 第二个末端按两榜各自选优，使用同样的资金、货量、主修占比与利润率限制。 */
-function bestBranches(base: Candidate, shared: SharedCandidate | undefined, branches: ReturnType<typeof indexBranches>, options: SearchOptions): Candidate[] {
+function bestBranches(base: Candidate, shared: SharedCandidate | undefined, branches: ReturnType<typeof indexBranches>, options: SearchOptions, postFilter?: PostFilter): Candidate[] {
   const { parts, totals } = base
   const { materials, order, used, indexed, limits } = branches
   const available: (Slot & { material: Material })[] = []
@@ -771,8 +832,8 @@ function bestBranches(base: Candidate, shared: SharedCandidate | undefined, bran
     used[index] = 1
     low += indexed[index].low
   }
-  const plain = branchRanking(options, limits)
-  const combined = branchRanking(options, limits)
+  const plain = branchRanking(options, limits, postFilter)
+  const combined = branchRanking(options, limits, postFilter)
   const time = primaryTime(parts, options.primary)
   function withDemand(parent: Candidate) {
     return { parent, demand: limits.map(([hrid]) => purchaseDemand(parts, parent.extra, hrid)) }
@@ -935,11 +996,11 @@ function routeSupply(candidate: Candidate, options: SearchOptions, limits: Limit
   return { startItem, startPD, costPD, fraction }
 }
 
-function leaderboard(mode: TaxMode, options: SearchOptions, limits: Limits) {
+function leaderboard(mode: TaxMode, options: SearchOptions, limits: Limits, postFilter?: PostFilter) {
   const ranking = createRouteRanking()
   const directByStep = new Map<Step, DirectEstimate | null>()
   // 与 searched 使用相同的计数单位。每次尝试只记本榜首个未通过的条件，不计剪枝跳过的图。
-  const rejected = { branch: 0, missing: 0, rate: 0, daily: 0, primary: 0, invalid: 0, unavailable: 0, limited: 0 }
+  const rejected = { branch: 0, missing: 0, rate: 0, daily: 0, primary: 0, books: 0, volume: 0, invalid: 0, unavailable: 0, limited: 0 }
   function reject(reason: keyof typeof rejected): undefined {
     rejected[reason]++
   }
@@ -968,6 +1029,8 @@ function leaderboard(mode: TaxMode, options: SearchOptions, limits: Limits) {
       if (profitPD >= options.minDaily) return reject("limited")
       return reject("daily")
     }
+    const reason = postFilter?.(candidate)
+    if (reason) return reject(reason)
     count++
     const root = parts[0].step
     let direct = directByStep.get(root)
@@ -1065,7 +1128,8 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
   const byOutput = indexSuppliers(suppliers)
   let searched = 0
   const pre = leaderboard("pre", options, limits)
-  const post = leaderboard("post", options, limits)
+  const postFilter = createPostFilter(steps, options)
+  const post = leaderboard("post", options, limits, postFilter)
   const progress = () => ({ searched, pre: pre.count, post: post.count })
   let lastYield = performance.now()
   const interval = thread === "worker" ? 100 : 16
@@ -1124,7 +1188,7 @@ export async function searchRoutes(steps: Step[], options: SearchOptions, onProg
       const shared = shareMaterials(candidate, options.maxPurpleNodes)
       if (!bounds && shared && !record(shared, finalPin)) return finish(true)
       if (!bounds && shared?.alternative && !record(shared.alternative, finalPin)) return finish(true)
-      const matches = bestBranches(candidate, shared, branches, options)
+      const matches = bestBranches(candidate, shared, branches, options, postFilter)
       // 指定分支时只记录多根图。已尝试但未通过门槛的主干也占一次搜索量。
       if (bounds && !matches.length && !record(undefined, finalPin)) return finish(true)
       for (const branch of matches) {

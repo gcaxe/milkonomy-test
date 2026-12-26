@@ -1356,3 +1356,62 @@ it.each(["回路", "超长分支"])("互换供料会形成%s时，保留合法�
     expect(transfers).toEqual([[large, mid], [small, branch]])
   }
 })
+
+it("税后排除技能书的外购、内部供给和副产物，税前不受影响，取消后恢复", async () => {
+  const source = step("mid", ["raw"], 40)
+  const end = step("end", ["mid"], 100)
+  end.outputs.push({ hrid: "drop", count: 0.01, price: 5, tax: 0.2, main: false })
+  for (const book of ["raw", "mid", "end", "drop"]) {
+    const result = await searchRoutes([source, end], { ...options, postBooks: [book] })
+    expect(result.stats).toEqual({ searched: 1, pre: 1, post: 0 })
+    expect(result.rejected.post.books).toBe(1)
+  }
+  expect((await searchRoutes([source, end], options)).post).toHaveLength(1)
+})
+
+it("估算日成交量对照满负荷一小时，按物品合并外购、茶和出售，内供和未知量不拦截", async () => {
+  const source = step("mid", ["raw"], 40)
+  source.inputs.push({ hrid: "tea", count: 1, price: 2, auto: true })
+  source.outputs.push({ hrid: "other", count: 1, price: 2, tax: 0.08, main: true })
+  const end = step("end", ["mid", "raw"], 100)
+  end.outputs.push({ hrid: "other", count: 1, price: 2, tax: 0.08, main: true })
+  const volumes = { raw: 1, tea: 0.5, end: 0.5, other: 1, mid: 0 }
+  const run = (postDailyVolumes: Record<string, number>) => searchRoutes([source, end], { ...options, postDailyVolumes, target: "end", capital: 1 })
+  expect((await run(volumes)).post).toHaveLength(1)
+  expect((await run({ mid: 0 })).post).toHaveLength(1)
+  for (const limit of [{ raw: 0.98 }, { tea: 0 }, { end: 0.49 }, { other: 0.99 }]) {
+    const result = await run({ ...volumes, ...limit })
+    expect(result.rejected.post.volume).toBe(1)
+    expect(result.pre).toHaveLength(1)
+    expect(result.post).toHaveLength(0)
+  }
+})
+
+it("成交量只计算彩虹线补买或出售的差额，保留供需刚好相等的路线", async () => {
+  const source = step("x", ["raw"], 50)
+  const side = { hrid: "side", count: 1, price: 10, tax: 0.4, main: true }
+  source.outputs.push(side)
+  const end = step("end", ["x", "side"], 90)
+  const run = async (day: number) => {
+    const result = await searchRoutes([source, end], { ...options, maxPurpleNodes: 2, sharedOutputs: true, target: "end", postDailyVolumes: { side: day } })
+    return result.post.filter(row => row.extra.some(e => e.rainbow))
+  }
+  for (const count of [0.5, 1, 1.5]) {
+    side.count = count
+    const delta = Math.abs(count - 1) / 2
+    expect(await run(delta)).toHaveLength(1)
+    if (delta) expect(await run(delta - 0.001)).toHaveLength(0)
+  }
+})
+
+it("多根税后榜跳过不合格的最高收益分支，成交量按整条路线工时计算", async () => {
+  const source = step("x", ["raw"], 10)
+  source.outputs.push({ hrid: "y", count: 1, price: 10, tax: 0.4, main: true })
+  const steps = [source, step("goal", ["x"], 100), step("book", ["y"], 400), step("rare", ["y"], 300), step("common", ["y"], 200)]
+  const opts = { ...options, target: "goal", sharedOutputs: true, maxPurpleNodes: 2, postBooks: ["book"], postDailyVolumes: { raw: 1 / 3, y: 0, rare: 0, common: 1 / 3 } }
+  const { post, pre, stats, rejected } = await searchRoutes(steps, opts)
+  expect(pre[0].route[2].step.mainItemHrid).toBe("book")
+  expect(post).toHaveLength(1)
+  expect(post[0].route[2].step.mainItemHrid).toBe("common")
+  expect(stats.post + Object.values(rejected.post).reduce((a, b) => a + b, 0)).toBe(stats.searched)
+})

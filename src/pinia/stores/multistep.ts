@@ -48,6 +48,8 @@ export const useMultistepRecommendStore = defineStore("multistep-recommend", () 
     sharedOutputs: true,
     excludeEquipment: true,
     excludeCharms: true,
+    excludeBooks: true,
+    excludeLowVolume: true,
     excludeItems: loadExcludeItems()
   })
   // 限购数量跟随物品。切换起点时只移动输入框，保留原物品的外购上限。
