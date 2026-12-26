@@ -1,7 +1,12 @@
-/** 只把可处理的导入错误交给界面，避免向玩家显示浏览器或解压器的原始报错。 */
+const messages = {
+  load: "配方数据加载失败，请检查网络或刷新后重试",
+  unknown: "当前页面不认识此配方编号或版本，请刷新后重试",
+  legacy: "旧版配方码已停用，请从蓝图或搜索结果重新生成"
+}
+
 export class PlanImportError extends Error {
-  constructor(reason: "load" | "unknown", options?: ErrorOptions) {
-    super(reason === "load" ? "配方数据加载失败，请检查网络或刷新后重试" : "当前页面不认识此配方编号或版本，请刷新后重试", options)
+  constructor(reason: keyof typeof messages, options?: ErrorOptions) {
+    super(messages[reason], options)
   }
 }
 

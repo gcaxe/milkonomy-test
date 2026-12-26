@@ -20,7 +20,7 @@ import { decodePlanCode } from "../utils/planCode"
 import { planImportMessage } from "../utils/planImportError"
 import { loadRecipes } from "../utils/planStore"
 import { planSupplies, withStandby } from "../utils/supplies"
-import { upgradeTransmuteOutputs } from "../utils/transmuteUpgrade"
+import { prepareTransmuteOutputs } from "../utils/transmuteUpgrade"
 import AttributionPanel from "./AttributionPanel.vue"
 import RiskPanel from "./RiskPanel.vue"
 
@@ -82,7 +82,7 @@ async function loadFromCode() {
     const plan = await decodePlanCode(codeInput.value)
     plan.name = plan.name || t("配方码导入")
     resetLimits()
-    analyze(plan)
+    analyze(plan, "code")
     selectedName.value = ""
   } catch (e: any) {
     console.error(e)
@@ -93,11 +93,11 @@ async function loadFromCode() {
   }
 }
 
-function analyze(plan: MultistepPlan) {
+function analyze(plan: MultistepPlan, source: "local" | "code" = "local") {
   try {
     // 深拷贝，避免体检把用户保存的配方数量改掉
     const clone = JSON.parse(JSON.stringify(plan)) as MultistepPlan
-    upgradeTransmuteOutputs(clone)
+    prepareTransmuteOutputs(clone, source)
     const balanced = balanceAndMutate(clone.nodes, clone.wires, clone.rows)
     if (!balanced.driver || !balanced.totalTime || !Number.isFinite(balanced.dailyProfit)
       || balanced.steps.length !== clone.nodes.filter(n => n.kind === "func").length) {

@@ -277,7 +277,7 @@ it("分解产物同名不混淆：两种炼金精华数量各归其位（task06�
 
 it("配方码编解码往返（task07-1）", async () => {
   await boot()
-  const { _compactifyPlan, _fromBase62, _hydratePlan, _toBase62 } = await import("@/pages/multistep/utils/planCode")
+  const { decodePlanCode, encodePlanCode } = await import("@/pages/multistep/utils/planCode")
   const plan = {
     name: "配方一",
     rows: [
@@ -298,10 +298,9 @@ it("配方码编解码往返（task07-1）", async () => {
     ],
     savedAt: 123
   } as any
-  const compact = _compactifyPlan(plan)
-  const code = _toBase62(new TextEncoder().encode(JSON.stringify(compact)))
-  const back = _fromBase62(code)
-  const hydrated = _hydratePlan(JSON.parse(new TextDecoder().decode(back)))
+  const code = await encodePlanCode(plan)
+  expect(code).toMatch(/^02/)
+  const hydrated = await decodePlanCode(code)
 
   expect(hydrated.rows.length).toBe(2)
   expect(hydrated.rows[0]).toMatchObject({ hrid: "/items/cheese_sword", count: 2.5 })
@@ -325,7 +324,7 @@ it("配方码编解码往返（task07-1）", async () => {
   expect(hydrated.wires.some(w => w.fromPinId === `${func.id}:out:main` && w.toPinId === `${g1.id}:in:main`)).toBe(true)
   expect(hydrated.wires.some(w => w.fromPinId === `${red.id}:out:main` && w.toPinId === `${enh.id}:in:main`)).toBe(true)
   // 无效字符报错
-  expect(() => _fromBase62("abc$def")).toThrow()
+  await expect(decodePlanCode("abc$def")).rejects.toThrow()
   console.log(`[配方码] 往返成功，编码长度 ${code.length}`)
 }, 600000)
 
@@ -1331,11 +1330,11 @@ it("观察者之眼的放大镜与星光碎片双末端交换转化催化剂，�
   }
 }, 60000)
 
-it("旧转化码插入新掉落时按物品恢复连线，保留税前与税后卖法，重复读取不会加倍", async () => {
+it("转化产物变更时提示重新生成分享码，本地存档仍按物品恢复连线并保留卖法", async () => {
   await boot()
   const { resolveRecipeB } = await import("@/pages/multistep/utils/recipes")
-  const { encodeRouteCode, decodePlanCode } = await import("@/pages/multistep/utils/planCode")
-  const { upgradeTransmuteOutputs } = await import("@/pages/multistep/utils/transmuteUpgrade")
+  const { encodePlanCode, encodeRouteCode, decodePlanCode } = await import("@/pages/multistep/utils/planCode")
+  const { prepareTransmuteOutputs } = await import("@/pages/multistep/utils/transmuteUpgrade")
   const updated = {
     holy_milk: "eternal_milk",
     holy_cheese: "eternal_cheese",
@@ -1364,8 +1363,11 @@ it("旧转化码插入新掉落时按物品恢复连线，保留税前与税后�
       expect(code.startsWith("03")).toBe(true)
       const plan = await decodePlanCode(code)
       const id = plan.nodes.find(n => n.kind === "func")!.id
-      upgradeTransmuteOutputs(plan)
-      upgradeTransmuteOutputs(plan)
+      expect(() => prepareTransmuteOutputs(plan, "code")).toThrow("请重新生成配方码")
+      prepareTransmuteOutputs(plan, "local")
+      prepareTransmuteOutputs(plan, "local")
+      const reissued = await decodePlanCode(await encodePlanCode(plan))
+      expect(() => prepareTransmuteOutputs(reissued, "code")).not.toThrow()
       expect(plan.nodes.filter(n => n.varKind === "green")).toHaveLength(recipe.outputs.length)
       recipe.outputs.forEach((hrid, i) => {
         const wire = plan.wires.find(w => w.fromPinId === `${id}:out:${i || "main"}`)!

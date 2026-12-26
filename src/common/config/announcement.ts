@@ -22,22 +22,10 @@ export interface AnnouncementConfig {
 
 export const announcementConfig: AnnouncementConfig = {
   enabled: true,
-  id: "v2.9.0",
+  id: "v2.9.1",
   message: {
-    title: "v2.9.0 更新公告",
-    content: [
-      "一、多步配方搜索",
-      "一次搜索生成税前、税后两榜。副产物可以接着加工，不同分支还能共用原料。填入资金和原料可购数量，看看每天能做多久，整条路线和单做末步哪个更赚钱。",
-      "",
-      "二、公会分享",
-      "搜索结果和配平后的蓝图都支持短配方码，旧码仍可导入。收到配方后，可以按自己的装配和行情重新计算。",
-      "",
-      "三、多步路线体检",
-      "点击「模拟整批收益」查看利润波动和亏损概率。设定目标达标率后，还能比较不同利润区间所需的备料资金。",
-      "",
-      "四、测试版",
-      "本项目基于 https://github.com/gcaxe/milkonomy 与 https://github.com/polokikiki/Milkonomy 二次开发。作为测试版，将专注新功能的实现。"
-    ].join("\n")
+    title: "更新公告",
+    content: "版本更新摘要"
   },
   link: {
     url: "https://gcaxe.github.io/milkonomy-test/#/changelog",

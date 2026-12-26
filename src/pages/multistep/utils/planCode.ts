@@ -7,7 +7,7 @@ import { PlanImportError } from "./planImportError"
  * 配方码（如炉石卡组码）：配方与「数字+字母」字符串双向映射。
  *  - 有效字符只含 0-9a-zA-Z；
  *  - 以 # 结束，# 之后的内容为玩家自加注释（加载时忽略）；
- *  - 04 在 03 的固定配方上保留数量变化，02 逐项记录物品与动作，仍可读取旧版 deflate-raw + Base62。
+ *  - 04 在 03 的固定配方上保留数量变化，02 逐项记录物品与动作。
  *
  * 紧凑结构：
  *  - h/a：hrid / actionHrid 字符串表（最占体积的重复部分只存一次）；
@@ -16,49 +16,6 @@ import { PlanImportError } from "./planImportError"
  *  - w：wires，[源节点索引, 源 pin 后缀, 目标节点索引, 目标 pin 后缀]。
  * 解码时重新分配节点 id（createdBy/行 uid 按索引还原），与「读取配方」共用加载逻辑。
  */
-
-const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-
-export function _toBase62(bytes: Uint8Array): string {
-  // 把字节流当作大整数逐位除 62（实现简单、长度稳定）
-  const digits: number[] = []
-  const arr = Array.from(bytes)
-  while (arr.length) {
-    let rem = 0
-    for (let i = 0; i < arr.length; i++) {
-      const cur = rem * 256 + arr[i]
-      arr[i] = Math.floor(cur / 62)
-      rem = cur % 62
-    }
-    digits.push(rem)
-    while (arr.length && arr[0] === 0) arr.shift()
-  }
-  if (!digits.length) digits.push(0)
-  return digits.reverse().map(d => BASE62[d]).join("")
-}
-
-export function _fromBase62(code: string): Uint8Array {
-  // 逆运算：逐位乘 62 加回字节流
-  const digits = Array.from(code).map(c => BASE62.indexOf(c))
-  if (digits.some(d => d < 0)) throw new Error("配方码包含无效字符")
-  const bytes: number[] = []
-  for (const d of digits) {
-    let carry = d
-    for (let i = bytes.length - 1; i >= 0; i--) {
-      const cur = bytes[i] * 62 + carry
-      bytes[i] = cur % 256
-      carry = Math.floor(cur / 256)
-    }
-    while (carry) {
-      bytes.unshift(carry % 256)
-      carry = Math.floor(carry / 256)
-    }
-  }
-  // 去掉前导零
-  while (bytes.length && bytes[0] === 0) bytes.shift()
-  if (!bytes.length) bytes.push(0)
-  return new Uint8Array(bytes)
-}
 
 /** 紧凑结构 */
 export interface CompactPlan {
@@ -135,7 +92,7 @@ function splitPin(pinId: string): [string, string] {
   return i >= 0 ? [pinId.slice(0, i), pinId.slice(i + 1)] : [pinId, "main"]
 }
 
-export function _hydratePlan(compact: CompactPlan): MultistepPlan {
+function hydratePlan(compact: CompactPlan): MultistepPlan {
   const h = compact.h
   const a = compact.a
   const hridOf = (i: number) => (i >= 0 && i < h.length ? h[i] : "")
@@ -180,12 +137,6 @@ export function _hydratePlan(compact: CompactPlan): MultistepPlan {
   return { name: "", rows, nodes, wires, savedAt: Date.now() }
 }
 
-async function inflateRaw(bytes: Uint8Array): Promise<string> {
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))
-  return new TextDecoder().decode(await new Response(stream).arrayBuffer())
-}
-
-// 旧编码把整个压缩结果视为非零大整数，不会带前导 0，保留 0 作为版本标记。
 const PREFIX = "02"
 const RECIPE_PREFIX = "03"
 const COUNTED_PREFIX = "04"
@@ -232,21 +183,16 @@ export async function decodePlanCode(code: string): Promise<MultistepPlan> {
   const body = code.split(/[#＃]/u, 1)[0].replace(/[\s\u200B\u2060]+/gu, "")
   if (!body) throw new Error("配方码为空")
   if (/[^a-z0-9]/i.test(body)) throw new Error("配方码包含无效字符")
-  if (body.startsWith("0")) {
-    const counted = body.startsWith(COUNTED_PREFIX)
-    const indexed = counted || body.startsWith(RECIPE_PREFIX)
-    if (!indexed && !body.startsWith(PREFIX)) throw new PlanImportError("unknown")
-    const [{ readShortPlan }, recipes] = await Promise.all([
-      import("./shortPlan"),
-      indexed ? loadRecipeTable("decode") : undefined
-    ]).catch((cause: unknown) => {
-      throw new PlanImportError("load", { cause })
-    })
-    const plan = readShortPlan(body.slice(PREFIX.length), recipes?.readRecipe, counted)
-    return "nodes" in plan ? plan : _hydratePlan(plan)
-  }
-  const bytes = _fromBase62(body)
-  const text = await inflateRaw(bytes)
-  const compact = JSON.parse(text) as CompactPlan
-  return _hydratePlan(compact)
+  if (!body.startsWith("0")) throw new PlanImportError("legacy")
+  const counted = body.startsWith(COUNTED_PREFIX)
+  const indexed = counted || body.startsWith(RECIPE_PREFIX)
+  if (!indexed && !body.startsWith(PREFIX)) throw new PlanImportError("unknown")
+  const [{ readShortPlan }, recipes] = await Promise.all([
+    import("./shortPlan"),
+    indexed ? loadRecipeTable("decode") : undefined
+  ]).catch((cause: unknown) => {
+    throw new PlanImportError("load", { cause })
+  })
+  const plan = readShortPlan(body.slice(PREFIX.length), recipes?.readRecipe, counted)
+  return "nodes" in plan ? plan : hydratePlan(plan)
 }

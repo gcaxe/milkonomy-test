@@ -57,7 +57,7 @@ async function onLoadCode() {
   try {
     codeBusy.value = true
     const plan = await decodePlanCode(codeText.value)
-    props.graph.loadRecipe(plan)
+    props.graph.loadRecipe(plan, "code")
   } catch (e) {
     console.error(e)
     ElMessage.error(t(planImportMessage(e)))
