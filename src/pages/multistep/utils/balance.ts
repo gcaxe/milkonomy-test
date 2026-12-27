@@ -1,13 +1,11 @@
 import type { GraphNode, GraphWire, NodeCalcResult, UpupItemRow } from "../types"
 import type { Purchase } from "./supplies"
-import type { Action } from "~/game"
-import { GatherCalculator } from "@/calculator/gather"
 import { getActionDetailOf, getPriceOf } from "@/common/apis/game"
 import { getManualPriceItemRaw } from "@/common/apis/price"
 import { SELL_TAX_FACTOR } from "@/common/constants/market"
 import { getTrans } from "@/locales"
 import { COIN_HRID, PriceStatus, useGameStore } from "@/pinia/stores/game"
-import { type AlchemyActionKey, buildMultistepCalculator, getFuncOutputPins, getGatherActionsOf, getNpcPriceOf, prosperityOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB } from "./recipes"
+import { type AlchemyActionKey, buildMultistepCalculator, getFuncOutputPins, getNpcPriceOf, isFuncResolved, prosperityOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB, validateGatherOutputs } from "./recipes"
 import { purchaseKey, quantityDifference } from "./supplies"
 
 /** 蓝图和路线搜索共用同一份手动价，未设置时才取行情或计算器特例价。 */
@@ -19,7 +17,7 @@ export function multistepPrice(hrid: string, level: number, type: "ask" | "bid",
 
 /** 单批配平结果 */
 export interface BalanceResult {
-  /** 驱动节点（[上部] 第一行对应的红节点） */
+  /** 第一行红节点，或无原料行时的首个采集地点 */
   driver: GraphNode | null
   /** 每函数：单批批次数 / 每批耗时(ns，已按效率折算) / 隐藏输入（金币/茶）总成本 */
   funcInfo: Map<string, { actions: number, timeCostPerBatch: number, hiddenCost: number }>
@@ -93,14 +91,6 @@ function emptyNodeCalc(): NodeCalcResult {
   return { actions: null, timeCost: null, extraCost: null, preTaxIncome: null, tax: null, afterTaxIncome: null }
 }
 
-function isFuncResolved(n: GraphNode): boolean {
-  if (n.kind !== "func") return false
-  if (n.funcClass === "C") {
-    return !!n.mainItemHrid && n.enhanceLevel != null && n.protectLevel != null && !!n.protectionHrid
-  }
-  return !!n.actionHrid && (n.funcClass === "A" || n.catalystRank != null)
-}
-
 /** 一次配方解析：把紫节点计算器/强化配方统一为「每批输入/输出/耗时/成功率」描述 */
 interface NodeRecipe {
   /** 首页计算器（强化节点为 null） */
@@ -150,7 +140,20 @@ export function buildNodeRecipe(n: GraphNode, mainLevel: number = 0): NodeRecipe
       successRate: 1
     }
   }
-  const calc = buildMultistepCalculator(n, mainLevel)!
+  const calc = buildMultistepCalculator(n, mainLevel)
+  if (!calc) return null
+  if (n.funcClass === "D") {
+    const outputs = calc.productList.map(p => ({ hrid: p.hrid, count: p.count, rate: p.rate ?? 1, level: 0 }))
+    return {
+      calc,
+      inputs: calc.ingredientList.map(i => ({ hrid: i.hrid, count: i.count, level: 0, auto: true })),
+      inputEntryIdx: [],
+      outputs,
+      outputEntryIdx: outputs.map((_, i) => i),
+      timeCostPerBatch: calc.effectiveTimeCost / calc.efficiency,
+      successRate: 1
+    }
+  }
   const inputPins: { hrid: string, auto: boolean, level?: number }[] = n.funcClass === "A"
     ? resolveRecipeA(n.actionHrid!).inputs
     : resolveRecipeB(n.mainItemHrid!, n.actionHrid!.split("/").pop() as AlchemyActionKey, n.catalystRank ?? 0).inputs
@@ -186,7 +189,6 @@ export function buildNodeRecipe(n: GraphNode, mainLevel: number = 0): NodeRecipe
 interface PassResult {
   nodeQ: Map<string, number>
   funcActions: Map<string, { actions: number, recipe: NodeRecipe }>
-  gatherTime: number
   /** 彩虹节点：生产侧流量（蓝/绿部分来源） */
   rainbowProduced: Map<string, number>
   /** 彩虹节点：消耗侧流量（蓝/红部分来源） */
@@ -194,10 +196,45 @@ interface PassResult {
 }
 
 /**
- * 自动配平：以第一行用户填写数量为基准，其余数量按配方期望值传播。
+ * 红色第一行优先。其余没有起始行的连通分量各取第一个采集动作，避免重复计算共用的来源。
+ * 彩虹节点只结算差额，不传递配平数量。普通路线无需额外建图。
+ */
+export function balanceDrivers(nodes: GraphNode[], wires: GraphWire[], rows: UpupItemRow[]) {
+  const first = rows[0]?.hrid && nodes.find(n => n.kind === "var" && n.rowUid === rows[0].uid && n.hrid)
+  const drivers = first ? [first] : []
+  const gathers = nodes.filter(n => n.funcClass === "D" && isFuncResolved(n))
+  if (!gathers.length) return drivers
+  const links = new Map(nodes.filter(n => n.varKind !== "rainbow").map(n => [n.id, [] as string[]]))
+  for (const w of wires) {
+    const from = w.fromPinId.split(":")[0]
+    const to = w.toPinId.split(":")[0]
+    if (!links.has(from) || !links.has(to)) continue
+    links.get(from)!.push(to)
+    links.get(to)!.push(from)
+  }
+  const visited = new Set<string>()
+  for (const node of [...drivers, ...gathers]) {
+    if (visited.has(node.id)) continue
+    if (node.funcClass === "D") drivers.push(node)
+    const queue = [node.id]
+    visited.add(node.id)
+    for (const id of queue) {
+      for (const next of links.get(id) ?? []) {
+        if (visited.has(next)) continue
+        visited.add(next)
+        queue.push(next)
+      }
+    }
+  }
+  return drivers
+}
+
+/**
+ * 自动配平：以原料数量或三采动作次数为基准，其余数量按配方期望值传播。
  * 传播是双向的：变量 → 消费函数节点（正向），变量 → 生产函数节点（按产量反推）。
  */
 export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: UpupItemRow[]): BalanceResult {
+  validateGatherOutputs(nodes, wires)
   const nodeMap = new Map(nodes.map(n => [n.id, n]))
   const nodeInfo = new Map<string, NodeCalcResult>()
   const outputQuantities = new Map<string, number>()
@@ -243,21 +280,19 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     hourlyProfit: null,
     dailyProfit: null,
     processNodeCount: nodes.filter(isFuncResolved).length,
-    sellLeafCount: nodes.filter(n => n.kind === "var" && n.varKind === "green").length,
+    sellLeafCount: nodes.filter(n => n.kind === "var" && n.varKind === "green" && outputQuantities.get(n.id) !== 0).length,
     steps: [],
     noListing
   })
 
-  const driver = nodes.find(n => n.kind === "var" && n.rowUid != null && rows[0] && n.rowUid === rows[0].uid) ?? null
-  if (!driver || !driver.hrid) {
+  const drivers = balanceDrivers(nodes, wires, rows)
+  const driver = drivers[0]
+  if (!driver) {
     for (const n of nodes) nodeInfo.set(n.id, emptyNodeCalc())
     return empty()
   }
-  // 闭包内 TS 收窄失效，这里固定为非空引用
-  const driverNode: GraphNode = driver
-
-  // 以第一行用户填写的数量为配平基准
-  const baseQ = rows[0]?.count ?? 100
+  if (nodes.some(n => n.obtain === "gather")) throw new Error(getTrans("请在蓝图中将旧采集来源改为三采节点后再配平"))
+  const firstRow = driver.kind === "var" ? driver : null
 
   /** 函数节点主输入 pin 上连线物品的强化等级（A 类继承 / B 类分解强化精华用） */
   function mainInputLevelOf(func: GraphNode): number {
@@ -266,15 +301,13 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     return src?.kind === "var" ? (src.level ?? 0) : 0
   }
 
-  /** 纯传播一轮：返回节点数量、函数批次数与采集耗时，不写回也不结算 */
-  function runPass(base: number): PassResult {
+  /** 纯传播一轮：返回节点数量、函数批次数，不写回也不结算 */
+  function runPass(): PassResult {
     const nodeQ = new Map<string, number>()
-    nodeQ.set(driverNode.id, base)
     const funcActions = new Map<string, { actions: number, recipe: NodeRecipe }>()
     const processedFuncs = new Set<string>()
     const visited = new Set<string>()
-    const queue: GraphNode[] = [driverNode]
-    let gatherTime = 0
+    const queue: GraphNode[] = []
     const rainbowProduced = new Map<string, number>()
     const rainbowConsumed = new Map<string, number>()
 
@@ -307,6 +340,9 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
         const entry = idx >= 0 ? recipe.outputs[idx] : undefined
         if (!entry) continue
         const qOut = actions * entry.count * entry.rate * recipe.successRate
+        if (func.funcClass === "D" && tgt.varKind === "blue" && !(qOut > 0)) {
+          throw new Error(getTrans("当前装配无法产出已连线的物品，请检查加工增益"))
+        }
         // 彩虹节点：只记录生产侧流量，不参与数量传播（被动节点）
         if (tgt.varKind === "rainbow") {
           rainbowProduced.set(tgt.id, qOut)
@@ -317,22 +353,21 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
       }
     }
 
+    for (const start of drivers) {
+      if (start.kind === "var") {
+        nodeQ.set(start.id, rows[0].count)
+        queue.push(start)
+      } else {
+        const count = start.count ?? 100
+        if (!Number.isSafeInteger(count) || count < 1) throw new Error(getTrans("采集次数须为正整数"))
+        processFunc(start, buildNodeRecipe(start)!, count)
+      }
+    }
     while (queue.length) {
       const v = queue.shift()!
       if (visited.has(v.id)) continue
       visited.add(v.id)
       const q = nodeQ.get(v.id) ?? 0
-
-      // 红节点三采集：累计采集耗时（效率同样折算：单次有效耗时 = effectiveTimeCost / efficiency）
-      if (v.kind === "var" && v.varKind === "red" && v.hrid && v.obtain === "gather") {
-        const gatherAction = getGatherActionsOf(v.hrid)[0]
-        if (gatherAction) {
-          const action = gatherAction.split("/")[2] as Action
-          const g = new GatherCalculator({ hrid: v.hrid, project: getTrans("处理方式"), action })
-          const yieldPerAction = g.productList.find(p => p.hrid === v.hrid)?.count || 1
-          gatherTime += (q / yieldPerAction) * (g.effectiveTimeCost / g.efficiency)
-        }
-      }
 
       // 1) 上游：该变量的生产函数节点（in-wire 来源）——按产量反推批次数（按 pin 索引取对应输出条目）；彩虹节点为被动节点跳过
       if (v.varKind === "rainbow") continue
@@ -346,7 +381,9 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
             const outEntry = idx >= 0 ? recipe.outputs[idx] : undefined
             if (outEntry) {
               // 反推同样折算成功率：每批期望产出 = count × rate × successRate
-              processFunc(func, recipe, q / (outEntry.count * outEntry.rate * recipe.successRate))
+              const amount = outEntry.count * outEntry.rate * recipe.successRate
+              if (!(amount > 0)) throw new Error(getTrans("当前装配无法产出已连线的物品，请检查加工增益"))
+              processFunc(func, recipe, q / amount)
             }
           }
         }
@@ -365,19 +402,18 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
         }
       }
     }
-    return { nodeQ, funcActions, gatherTime, rainbowProduced, rainbowConsumed }
+    return { nodeQ, funcActions, rainbowProduced, rainbowConsumed }
   }
 
   // 单轮传播直接结算
-  const pass = runPass(baseQ)
+  const pass = runPass()
   const nodeQ = pass.nodeQ
   const funcActions = pass.funcActions
-  const gatherTime = pass.gatherTime
   const rainbowProduced = pass.rainbowProduced
   const rainbowConsumed = pass.rainbowConsumed
 
   // —— 结算：按结果汇总成本/耗时/收入并回写节点数量 ——
-  let totalTime = gatherTime
+  let totalTime = 0
   let totalCost = 0
   let startItemCost = 0
   let income = 0
@@ -392,8 +428,7 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     if (q == null) continue
     v.count = Math.round(q * 1000) / 1000
   }
-  driverNode.count = Math.round((nodeQ.get(driverNode.id) ?? baseQ) * 1000) / 1000
-  if (rows[0]) rows[0].count = driverNode.count
+  if (firstRow) rows[0].count = firstRow.count!
 
   const gameStore = useGameStore()
   for (const v of nodes) {
@@ -403,7 +438,6 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     const level = v.level ?? 0
     // 购买/来自背包/NPC 购买的红节点计入成本
     if (v.varKind === "red" && v.hrid) {
-      if (v.obtain === "gather") continue
       let price = multistepPrice(v.hrid, level, "ask")
       if (v.obtain === "npc") {
         // NPC 固定价格购买（奶酪武器/木制武器/工具 5000；实习护符 250000），不受市场价与税率影响
@@ -418,7 +452,7 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
       const cost = q * Math.max(0, price)
       redUnitPrice.set(v.id, price)
       totalCost += cost
-      if (v.id === driverNode.id) startItemCost = cost
+      if (v.id === firstRow?.id) startItemCost = cost
     }
     // 绿色叶子计入税后收入：单价取生产计算器条目的价格（按 pin 索引对应，点金金币 = 卖价×5×bulk 等特例靠它）
     if (v.varKind === "green" && v.hrid) {
@@ -506,7 +540,6 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
       if (!entry) continue
       const qty = actions * entry.count
       if (src.varKind === "red") {
-        if (src.obtain === "gather") continue
         const unit = redUnitPrice.get(src.id)
         if (unit == null || unit < 0) continue
         chainInputCost += qty * unit
@@ -583,6 +616,9 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
       actionLabel = func.protectLevel != null && func.protectLevel < (func.enhanceLevel ?? 0)
         ? `${getTrans("强化")} · ${getTrans("保护")}+${func.protectLevel}`
         : getTrans("强化")
+    } else if (func.funcClass === "D") {
+      const location = getActionDetailOf(func.actionHrid!)
+      actionLabel = `${getTrans(location.hrid.split("/")[2])} · ${getTrans(location.name)}`
     } else if (func.funcClass === "A") {
       actionLabel = getTrans(func.actionHrid!.split("/")[2] as any)
     } else {
@@ -634,7 +670,9 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
         if (q != null && q > processCount) processCount = q
       }
     }
-    if (processCount <= 0 && func.mainItemHrid) {
+    if (func.funcClass === "D") {
+      processCount = fa.recipe.outputs.reduce((sum, o) => o.hrid === func.mainItemHrid ? sum + o.count * o.rate * fa.actions : sum, 0)
+    } else if (processCount <= 0 && func.mainItemHrid) {
       // 兜底：主原料批次数 × 每批消耗
       const entry = fa.recipe.inputs.find(i => i.hrid === func.mainItemHrid)
       processCount = entry ? fa.actions * entry.count : fa.actions
@@ -678,7 +716,7 @@ export function balanceAndMutate(nodes: GraphNode[], wires: GraphWire[], rows: U
     hourlyProfit,
     dailyProfit: hourlyProfit != null ? hourlyProfit * 24 : null,
     processNodeCount: nodes.filter(isFuncResolved).length,
-    sellLeafCount: nodes.filter(n => n.kind === "var" && n.varKind === "green").length,
+    sellLeafCount: nodes.filter(n => n.kind === "var" && n.varKind === "green" && outputQuantities.get(n.id) !== 0).length,
     steps,
     noListing
   }

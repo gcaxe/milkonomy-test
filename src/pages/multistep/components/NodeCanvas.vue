@@ -5,6 +5,7 @@ import { ElMessage } from "element-plus"
 import { computed, reactive, ref, watch, watchEffect } from "vue"
 import { getTradableItemOptions } from "../utils/items"
 import EnhanceNode from "./EnhanceNode.vue"
+import GatherNode from "./GatherNode.vue"
 import GraphNodeComp from "./GraphNode.vue"
 import PurpleNode from "./PurpleNode.vue"
 
@@ -41,8 +42,13 @@ const hiddenNodeIds = computed(() => props.graph.hiddenMundaneIds.value)
 const visibleWires = computed(() => props.graph.wires.value.filter(w =>
   !hiddenNodeIds.value.has(w.fromPinId.split(":")[0]) && !hiddenNodeIds.value.has(w.toPinId.split(":")[0])))
 const visibleVarNodes = computed(() => props.graph.nodes.value.filter(n => n.kind === "var" && !hiddenNodeIds.value.has(n.id)))
-const visiblePurpleNodes = computed(() => props.graph.nodes.value.filter(n => n.kind === "func" && n.funcClass !== "C"))
+const visiblePurpleNodes = computed(() => props.graph.nodes.value.filter(n => n.kind === "func" && n.funcClass !== "C" && n.funcClass !== "D"))
 const visibleEnhanceNodes = computed(() => props.graph.nodes.value.filter(n => n.kind === "func" && n.funcClass === "C"))
+
+const visibleGatherNodes = computed(() => props.graph.nodes.value.filter(n => n.kind === "func" && n.funcClass === "D"))
+const hiddenOutputs = computed(() => new Set(props.graph.wires.value
+  .filter(w => hiddenNodeIds.value.has(w.toPinId.split(":")[0]))
+  .map(w => w.fromPinId)))
 
 // —— 坐标换算：client → 画布（未缩放）坐标 ——
 function clientToCanvas(x: number, y: number) {
@@ -135,6 +141,7 @@ watchEffect(() => {
     void n.y
     void n.collapsed
   }
+  void hiddenOutputs.value
   void props.graph.wires.value.length
   void props.graph.zoom.value
   void scrollTick.value
@@ -241,7 +248,6 @@ function wirePath(from: { x: number, y: number }, to: { x: number, y: number }) 
         :node="n"
         :class="{ selected: selectedIds.includes(n.id) }"
         :result="graph.nodeResults.value.get(n.id) ?? null"
-        :gather-actions="graph.getGatherActionsOf(n.hrid)"
         :item-options="itemOptions"
         @drag-start="onDragStart"
         @pin-drag-start="onPinDragStart"
@@ -265,6 +271,21 @@ function wirePath(from: { x: number, y: number }, to: { x: number, y: number }) 
         @set-catalyst="(node, rank) => graph.onFuncCatalystChange(node, rank)"
         @toggle-collapse="(node) => graph.toggleCollapse(node)"
         @delete="(n) => graph.deleteNode(n.id)"
+      />
+      <GatherNode
+        v-for="n in visibleGatherNodes"
+        :key="n.id"
+        :node="n"
+        :class="{ selected: selectedIds.includes(n.id) }"
+        :pins="graph.pins.value.filter(p => p.nodeId === n.id && !hiddenOutputs.has(p.id))"
+        :driver="graph.drivers.value.some(driver => driver.id === n.id)"
+        :result="graph.nodeResults.value.get(n.id)"
+        @drag-start="onDragStart"
+        @pin-drag-start="onPinDragStart"
+        @location="graph.setGatherLocation"
+        @count="value => n.count = value"
+        @toggle-collapse="graph.toggleCollapse(n)"
+        @delete="graph.deleteNode(n.id)"
       />
       <EnhanceNode
         v-for="n in visibleEnhanceNodes"

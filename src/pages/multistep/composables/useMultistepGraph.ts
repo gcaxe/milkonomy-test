@@ -1,11 +1,13 @@
 import type { GraphNode, GraphPin, GraphWire, MultistepPlan, UpupItemRow } from "../types"
 import { ElMessage } from "element-plus"
 import { computed, ref, toRaw, watch } from "vue"
+import { gatherAt, isGatherLocation } from "@/calculator/gather"
 import { getActionDetailOf, getGameDataApi } from "@/common/apis/game"
 import locales, { getTrans } from "@/locales"
 import { COIN_HRID } from "@/pinia/stores/game"
+import { usePlayerStore } from "@/pinia/stores/player"
 import { deleteRecipe, loadRecipes, saveRecipe } from "../utils/planStore"
-import { type AlchemyActionKey, findProducingActionOf, getAlchemyActionOptionsOf, getFuncOutputPins, getGatherActionsOf, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB } from "../utils/recipes"
+import { type AlchemyActionKey, findProducingActionOf, getAlchemyActionOptionsOf, getFuncOutputPins, isFuncResolved, resolveEnhanceRecipe, resolveRecipeA, resolveRecipeB, validateGatherOutputs } from "../utils/recipes"
 import { prepareTransmuteOutputs } from "../utils/transmuteUpgrade"
 import { useMultistepCalc } from "./useMultistepCalc"
 
@@ -28,15 +30,6 @@ export function useMultistepGraph() {
   const nodes = ref<GraphNode[]>([])
   const wires = ref<GraphWire[]>([])
   const zoom = ref(1)
-
-  /** 函数节点是否已解析：A 类有动作即可；B 类需 原料+动作+催化剂 三者齐备；C 类需 装备+等级+保护物品+起保等级 */
-  function isFuncResolved(n: GraphNode): boolean {
-    if (n.kind !== "func") return false
-    if (n.funcClass === "C") {
-      return !!n.mainItemHrid && n.enhanceLevel != null && n.protectLevel != null && !!n.protectionHrid
-    }
-    return !!n.actionHrid && (n.funcClass === "A" || n.catalystRank != null)
-  }
 
   /** 统一配方描述：输入 {hrid, auto}，输出 {hrid, level, mundane}（mundane=平凡产物，可隐藏） */
   interface PinRecipe {
@@ -63,6 +56,8 @@ export function useMultistepGraph() {
           inputs: r.inputs.map(i => ({ hrid: i.hrid, auto: i.auto })),
           outputs: r.outputs.map(o => ({ hrid: o.hrid, level: o.level, mundane: false }))
         })
+      } else if (n.funcClass === "D") {
+        recipeCache.set(key, { inputs: [], outputs: getFuncOutputPins(n) })
       } else if (n.funcClass === "A") {
         const r = resolveRecipeA(n.actionHrid!)
         recipeCache.set(key, { inputs: r.inputs, outputs: getFuncOutputPins(n, mainLevel) })
@@ -97,6 +92,7 @@ export function useMultistepGraph() {
       } else {
         // 未解析函数：仅主 in / 主 out
         if (!isFuncResolved(n)) {
+          if (n.funcClass === "D") continue
           list.push({ id: `${n.id}:in:main`, nodeId: n.id, side: "in", role: "main", itemHrid: n.mainItemHrid ?? "", itemLevel: 0, position: "top" })
           list.push({ id: `${n.id}:out:main`, nodeId: n.id, side: "out", role: "main", itemHrid: n.mainItemHrid ?? "", itemLevel: n.funcClass === "C" ? (n.enhanceLevel ?? 0) : 0, position: "bottom" })
         } else {
@@ -145,6 +141,16 @@ export function useMultistepGraph() {
     const z = zoom.value || 1
     node.x = (rect.width / 2 + wrap.scrollLeft) / z - 110 + (offsetIndex % 5) * 30
     node.y = (rect.height / 2 + wrap.scrollTop) / z - 60 + (offsetIndex % 5) * 30
+    // 三采向下展开一整列产物。优先选视口中未被其他节点占用的列，保留用户手动摆放的位置。
+    if (node.kind !== "func" || (node.funcClass !== "D" && !nodes.value.some(n => n.funcClass === "D"))) return
+    const left = wrap.scrollLeft / z + 12
+    const right = (wrap.scrollLeft + rect.width) / z - 284
+    const center = (left + right) / 2
+    const occupied = nodes.value.filter(n => !hiddenMundaneIds.value.has(n.id)).map(n => n.x)
+    const candidates = [center, left, right, ...occupied.flatMap(x => [x - 304, x + 304])]
+    const free = candidates.filter(x => x >= left && x <= right && occupied.every(other => Math.abs(x - other) >= 296))
+    node.x = free.sort((a, b) => Math.abs(a - center) - Math.abs(b - center))[0] ?? Math.max(left, Math.min(right, node.x))
+    if (node.funcClass === "D") node.y = wrap.scrollTop / z + Math.max(12, rect.height / z / 4 - 60)
   }
 
   /** [上部] 添加物品行：同时创建红节点（购买）；viewport=true 时出现在用户视野中央 */
@@ -224,6 +230,32 @@ export function useMultistepGraph() {
     layout()
     return node
   }
+  function addGatherNode() {
+    const node: GraphNode = {
+      id: nextId("gather"),
+      kind: "func",
+      hrid: "",
+      funcClass: "D",
+      count: 100,
+      x: 0,
+      y: 0
+    }
+    placeInViewport(node, nodes.value.filter(n => n.kind === "func").length)
+    positions.value[node.id] = { x: node.x, y: node.y }
+    nodes.value.push(node)
+    layout()
+    return nodeById(node.id)!
+  }
+
+  function setGatherLocation(node: GraphNode, hrid: string) {
+    if (node.funcClass !== "D" || node.actionHrid === hrid) return
+    const location = getActionDetailOf(hrid)
+    if (!isGatherLocation(location)) return
+    node.actionHrid = hrid
+    node.mainItemHrid = gatherAt(location).hrid
+    reapplyResolvedRecipe(node)
+  }
+
   /** 删除节点：删除其全部连线；函数节点级联删除其自动生成的绿/红节点 */
   function deleteNode(nodeId: string) {
     const node = nodeById(nodeId)
@@ -314,10 +346,10 @@ export function useMultistepGraph() {
     }
     // 4. 变量节点颜色由 pin 占用状态决定：双连=蓝，仅输入=绿，其余=红（来源购买，含双空）；彩虹节点保持类型
     for (const v of nodes.value.filter(n => n.kind === "var")) {
-      if (v.varKind === "rainbow") continue
       const hasIn = wires.value.some(w => w.toPinId === `${v.id}:in:main`)
       const hasOut = wires.value.some(w => w.fromPinId === `${v.id}:out:main`)
       if (hasIn && hasOut) {
+        if (v.varKind === "rainbow") continue
         v.varKind = "blue"
       } else if (hasIn) {
         v.varKind = "green"
@@ -747,7 +779,7 @@ export function useMultistepGraph() {
     funcs.forEach((f, i) => {
       if (!positions.value[f.id]) {
         f.x = 400 + (i % 4) * 520
-        f.y = 700 + Math.floor(i / 4) * 700
+        f.y = (f.funcClass === "D" ? 80 : 700) + Math.floor(i / 4) * 700
       } else {
         f.x = positions.value[f.id].x
         f.y = positions.value[f.id].y
@@ -807,11 +839,29 @@ export function useMultistepGraph() {
     return { width: w, height: h }
   })
 
+  // 未带加工增益时隐藏空闲的加工品，保留已接下游的连线，避免换装后接错物品。
+  const player = usePlayerStore()
+  const dormantLeaves = computed(() => {
+    void player.configVersion
+    const hidden = new Set<string>()
+    for (const n of nodes.value) {
+      if (n.funcClass !== "D" || !isFuncResolved(n)) continue
+      const products = gatherAt(getActionDetailOf(n.actionHrid!)).productList
+      products.forEach((p, i) => {
+        if (p.count !== 0) return
+        const wire = wires.value.find(w => w.fromPinId === `${n.id}:out:${i || "main"}`)
+        const target = wire && nodeById(wire.toPinId.split(":")[0])
+        if (target?.varKind === "green") hidden.add(target.id)
+      })
+    }
+    return hidden
+  })
+
   /** 不显示平凡产物（精华/箱子/专精之线等稀有掉落），默认关闭；隐藏不影响利润计算 */
   const hideMundane = ref(false)
   /** 勾选后需要隐藏的绿色节点 id：按输出 pin 判定（同名同 hrid 的平凡/非平凡产物互不影响，如分解的两种炼金精华） */
   const hiddenMundaneIds = computed(() => {
-    const hidden = new Set<string>()
+    const hidden = new Set(dormantLeaves.value)
     if (!hideMundane.value) return hidden
     for (const g of nodes.value) {
       if (g.kind !== "var" || g.varKind !== "green") continue
@@ -824,6 +874,9 @@ export function useMultistepGraph() {
     }
     return hidden
   })
+  watch([hideMundane, () => player.configVersion], () => {
+    if (nodes.value.some(n => n.funcClass === "D")) layout()
+  }, { flush: "post" })
   function persistPositions() {
     const map: Record<string, { x: number, y: number }> = {}
     for (const n of nodes.value) map[n.id] = { x: n.x, y: n.y }
@@ -871,7 +924,14 @@ export function useMultistepGraph() {
     try {
       // JSON 深拷贝：彻底剥离 Vue 响应式代理，避免克隆失败
       const clone = JSON.parse(JSON.stringify(plan)) as MultistepPlan
+      validateGatherOutputs(clone.nodes, clone.wires)
       prepareTransmuteOutputs(clone, source)
+      if (clone.nodes.some(n => n.obtain === "gather")) {
+        for (const node of clone.nodes) {
+          if (node.obtain === "gather") node.obtain = "buy"
+        }
+        ElMessage.warning(getTrans("旧采集来源已改为购买，如需自行采集请连接三采节点"))
+      }
       rows.value = clone.rows ?? []
       nodes.value = clone.nodes ?? []
       wires.value = clone.wires ?? []
@@ -960,7 +1020,7 @@ export function useMultistepGraph() {
   }, { deep: true })
 
   // 配平计算（快照驱动六卡片与节点指标）
-  const { summary, nodeResults, steps, balance } = useMultistepCalc(nodes, wires, rows)
+  const { summary, nodeResults, steps, balance, drivers } = useMultistepCalc(nodes, wires, rows, dormantLeaves)
 
   // ===================== 默认配方「配方一」 =====================
   const DEFAULT_PLAN_CREATED_KEY = "multistep-default-plan-created"
@@ -1054,6 +1114,7 @@ export function useMultistepGraph() {
     steps,
     hideMundane,
     hiddenMundaneIds,
+    dormantLeaves,
     savedRecipes,
     loadRecipe,
     removeRecipe,
@@ -1082,7 +1143,9 @@ export function useMultistepGraph() {
     toggleCollapse,
     mergeVarNodes,
     balance,
-    getGatherActionsOf,
+    addGatherNode,
+    setGatherLocation,
+    drivers,
     getAlchemyActionOptionsOf,
     findProducingActionOf,
     layout,

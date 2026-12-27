@@ -109,7 +109,7 @@ const planItems = computed(() => {
   const list: { hrid: string, level: number }[] = []
   for (const n of props.graph.nodes.value) {
     // 只列红色、绿色、彩虹节点的物品（纯蓝色节点是内部中转，无需列出自定义价格）
-    if (n.kind !== "var" || n.varKind === "blue") continue
+    if (n.kind !== "var" || n.varKind === "blue" || props.graph.dormantLeaves.value.has(n.id)) continue
     const key = `${n.hrid}|${n.level ?? 0}`
     if (!n.hrid || n.hrid === COIN_HRID || seen.has(key)) continue
     seen.add(key)
@@ -240,6 +240,9 @@ function removePlan(name: string) {
       </el-button>
       <el-button :icon="Plus" plain class="add-enh" @click="graph.addEnhanceNode()">
         {{ t('添加强化节点') }}
+      </el-button>
+      <el-button :icon="Plus" plain class="add-gather" @click="graph.addGatherNode()">
+        {{ t('添加三采节点') }}
       </el-button>
     </div>
 
@@ -405,8 +408,12 @@ function removePlan(name: string) {
 }
 .row-tools {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 16px;
+  .el-button {
+    margin-left: 0;
+  }
 }
 .add-func {
   border-color: #a855f7;

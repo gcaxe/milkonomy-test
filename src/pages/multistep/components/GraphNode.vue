@@ -13,8 +13,6 @@ import PlanItemSelect from "./PlanItemSelect.vue"
 const props = defineProps<{
   node: GraphNode
   result?: NodeCalcResult | null
-  /** 该物品可用的三采集动作（空=只能购买） */
-  gatherActions: string[]
   /** 可选物品列表（红节点内选择物品用） */
   itemOptions: { hrid: string, label: string }[]
 }>()
@@ -95,7 +93,7 @@ function onPinPointerDown(pinId: string, ev: PointerEvent) {
       @update:model-value="val => emit('setItem', node, val)"
     />
 
-    <!-- 红节点：获取方式下拉（购买默认；有三采集动作时可选；来自背包按 价格×(1-税率) 计价） -->
+    <!-- 红节点：获取方式下拉（购买默认；来自背包按 价格×(1-税率) 计价） -->
     <el-select
       v-if="node.varKind === 'red' && node.hrid"
       :model-value="node.obtain ?? 'buy'"
@@ -104,7 +102,6 @@ function onPinPointerDown(pinId: string, ev: PointerEvent) {
       @update:model-value="(val: string | number | boolean | Record<string, unknown> | undefined) => emit('setObtain', node, (val as string) as ObtainMethod)"
     >
       <el-option :label="t('购买')" value="buy" />
-      <el-option v-if="gatherActions.length" :label="t('三采集')" value="gather" />
       <el-option v-if="node.hrid && getNpcPriceOf(node.hrid) != null" :label="t('NPC购买')" value="npc" />
       <el-option :label="t('来自背包')" value="backpack" />
     </el-select>

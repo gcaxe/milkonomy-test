@@ -87,7 +87,7 @@ onMounted(() => {
         <div class="zhongzhong-header">
           <span class="title">{{ t('可拖动结点图') }}</span>
           <div class="toolbar">
-            <!-- 「不显示平凡产物」勾选项 + 五个图例：红=输入 蓝=继续处理 绿=叶子出售 紫=处理方式 橙=强化 -->
+            <!-- 「不显示平凡产物」勾选项 + 六个图例：红=输入 蓝=继续处理 绿=叶子出售 紫=处理方式 橙=强化 黄=三采集 -->
             <el-checkbox v-model="graph.hideMundane.value" class="legend">
               {{ t('不显示平凡产物') }}
             </el-checkbox>
@@ -105,6 +105,9 @@ onMounted(() => {
             </el-tag>
             <el-tag class="legend orange">
               {{ t('强化') }}
+            </el-tag>
+            <el-tag class="legend gather">
+              {{ t('三采集') }}
             </el-tag>
             <el-button-group>
               <el-button :icon="ZoomOut" @click="graph.zoomBy(-0.1)" />
@@ -134,6 +137,12 @@ onMounted(() => {
         <el-button :icon="Plus" plain class="orange-btn" @click="graph.addEnhanceNode()">
           {{ t('添加强化节点') }}
         </el-button>
+        <el-button :icon="Plus" plain class="add-gather" @click="graph.addGatherNode()">
+          {{ t('添加三采节点') }}
+        </el-button>
+        <el-button type="primary" plain @click="graph.balance()">
+          {{ t('自动配平') }}
+        </el-button>
       </div>
 
       <NodeCanvas :graph="graph" />
@@ -160,7 +169,10 @@ onMounted(() => {
         {{ t('绿色节点与同名同等级的红色节点相连会合并为蓝色节点，用来连通整张图') }}
       </div>
       <div class="guide-line">
-        {{ t('红节点可改获取方式：购买 / 三采集 / 来自背包（按所选价格 ×(1-税率) 计价）；绿节点可选择出售或保留于背包（保留不计税，金币只能保留）') }}
+        {{ t('红节点可选购买、来自背包或适用的 NPC 购买。绿色产物可出售或保留，保留不计税。') }}
+      </div>
+      <div class="guide-line">
+        {{ t('三采节点说明') }}
       </div>
       <div class="guide-line">
         {{ t('连完线后，点击自动配平') }}
@@ -237,6 +249,16 @@ onMounted(() => {
     background: rgba(249, 115, 22, 0.08);
   }
 }
+.app-container :deep(.add-gather),
+.legend.gather {
+  border-color: #d6ab13;
+  background: var(--el-fill-color-blank);
+  background: color-mix(in srgb, #facc15 15%, var(--el-bg-color));
+  color: var(--el-text-color-primary);
+}
+.app-container :deep(.add-gather:hover) {
+  background: color-mix(in srgb, #facc15 32%, var(--el-bg-color));
+}
 .zhongzhong-card {
   position: relative;
 }
@@ -264,17 +286,17 @@ onMounted(() => {
   }
 }
 .fullscreen-toolbar {
-  position: absolute;
-  /* 位于卡片头部下方，避免遮挡标题与图例；右移留出滚动条宽度 */
-  top: 76px;
-  right: 48px;
-  z-index: 3200;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
   background: var(--el-bg-color);
   padding: 6px;
   border-radius: 8px;
   box-shadow: var(--el-box-shadow-light);
+  .el-button {
+    margin-left: 0;
+  }
 }
 .purple-btn {
   border-color: #a855f7;

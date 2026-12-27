@@ -1,4 +1,5 @@
 import type { CalculatorConfig, Ingredient, Product } from "."
+import type { Action, ActionDetail } from "~/game"
 import { getActionDetailOf, getPriceOf, getProcessingProduct } from "@/common/apis/game"
 import { getBuffOf, getTalismanStatOf, getTeaIngredientList } from "@/common/apis/player"
 import Calculator from "."
@@ -14,6 +15,20 @@ const RARE_GATHER_ACTIONS: Record<string, string> = {
   "/items/ancient_log": "/actions/woodcutting/ancient_arcane_tree"
 }
 
+export const gatheringSkills = ["milking", "foraging", "woodcutting"] as const
+
+/** 地点由动作编号指定。多采地点没有对应的同名物品，不能从产物反推。 */
+export function isGatherLocation(action?: ActionDetail): action is ActionDetail {
+  return !!action?.dropTable?.length && action.function === "/action_functions/gathering"
+    && gatheringSkills.some(skill => action.hrid.startsWith(`/actions/${skill}/`))
+}
+
+export function gatherAt(location: ActionDetail) {
+  const action = location.hrid.split("/")[2] as Action
+  const main = location.dropTable!.find(d => RARE_GATHER_ACTIONS[d.itemHrid] === location.hrid) ?? location.dropTable![0]
+  return new GatherCalculator({ action, hrid: main.itemHrid, project: location.name, location: location.hrid })
+}
+
 export class GatherCalculator extends Calculator {
   get className() {
     return "GatherCalculator"
@@ -27,14 +42,17 @@ export class GatherCalculator extends Calculator {
     return !!this.actionItem
   }
 
-  constructor(config: CalculatorConfig) {
+  constructor(config: CalculatorConfig & { location?: string }) {
     super(config)
+    this.location = config.location
     this.includeRare = config.includeRare !== false
   }
 
   readonly includeRare: boolean
+  readonly location?: string
 
   get actionItem() {
+    if (this.location) return getActionDetailOf(this.location)
     // 彩虹奶酪是特例
     if (this.item.hrid === "/items/rainbow_milk" && this.action === "milking") {
       return getActionDetailOf(`/actions/milking/unicow`)
@@ -57,51 +75,33 @@ export class GatherCalculator extends Calculator {
   }
 
   get productList(): Product[] {
-    const gatheringBuff = getBuffOf(this.action, "Gathering")
-    const processingBuff = getBuffOf(this.action, "Processing")
-
-    const processingInfo = getProcessingProduct(this.hrid)
-    // 丰饶（符石特殊词条）：每次行动有几率让采到的资源变三倍，期望 × (1 + 2 × 丰饶)；稀有掉落和精华不受影响
-    const abundanceMultiplier = 1 + 2 * getTalismanStatOf("Abundance")
-    let list = this.actionItem.dropTable!.map((output) => {
-      // 采集区（星带/闪光湖等）每条产物是独立 30%/40% 掉率判定，期望须乘 dropRate
-      const baseCount = (output.maxCount + output.minCount) / 2 * (output.dropRate ?? 1)
-      // 主产物只在存在加工映射时才被加工茶吃掉
-      const effectiveProcessingBuff = processingInfo && output.itemHrid === this.hrid ? processingBuff : 0
-      return {
-        hrid: output.itemHrid,
-        // 采集茶补正：乘法倍率 base×(1+加成)，与 MWI Profit Panel II 及游戏内 tooltip 一致（wiki 专页加法版已被证伪）
-        count: baseCount * (1 + gatheringBuff) * (1 - effectiveProcessingBuff) * abundanceMultiplier,
-        marketPrice: getPriceOf(output.itemHrid).bid
-      }
-    })
-
-    // 加工茶：被吃掉的原料按配方比例（一般 2:1）转化成加工产物
-    if (processingInfo && processingBuff) {
-      const rawDrop = this.actionItem.dropTable!.find(d => d.itemHrid === this.hrid)
-      if (rawDrop) {
-        const baseCount = (rawDrop.maxCount + rawDrop.minCount) / 2 * (rawDrop.dropRate ?? 1)
-        list.push({
-          hrid: processingInfo.hrid,
-          count: baseCount * (1 + gatheringBuff) * processingBuff / processingInfo.inputCount * abundanceMultiplier,
-          marketPrice: getPriceOf(processingInfo.hrid).bid
-        })
+    // 蓝图保留未启用的加工槽位，换装或分享后不会把连线移到精华或宝箱上。
+    const keepProcessingSlots = !!this.location
+    const gathering = getBuffOf(this.action, "Gathering")
+    const processing = Math.min(1, Math.max(0, getBuffOf(this.action, "Processing")))
+    const multiplier = (1 + gathering) * (1 + 2 * getTalismanStatOf("Abundance"))
+    const main: Product[] = []
+    const processed: Product[] = []
+    for (const drop of this.actionItem.dropTable!) {
+      // 多采及伴生按各条掉落的概率、数量分别折算。精华与稀有掉落不参与加工。
+      const hrid = drop.itemHrid
+      const expected = (drop.minCount + drop.maxCount) / 2 * (drop.dropRate ?? 1) * multiplier
+      const recipe = getProcessingProduct(hrid)
+      const converted = recipe ? expected * processing : 0
+      main.push({ hrid, count: expected - converted, marketPrice: getPriceOf(hrid).bid })
+      if (recipe && (processing || keepProcessingSlots)) {
+        // 奇数余下的 1 件有 50% 概率产出 1 件，期望仍为 2:1，不向下取整。
+        processed.push({ hrid: recipe.hrid, count: converted / recipe.inputCount, marketPrice: getPriceOf(recipe.hrid).bid })
       }
     }
-
+    const list = [...main, ...processed]
     if (this.includeRare) {
-      list = list.concat(this.actionItem.essenceDropTable?.map(essence => ({
-        hrid: essence.itemHrid,
-        count: essence.maxCount,
-        rate: essence.dropRate * (1 + this.essenceRatio),
-        marketPrice: getPriceOf(essence.itemHrid).bid
-      })) || [])
-      list = list.concat(this.actionItem.rareDropTable?.map(rare => ({
-        hrid: rare.itemHrid,
-        count: rare.maxCount,
-        rate: rare.dropRate * (1 + this.rareRatio),
-        marketPrice: getPriceOf(rare.itemHrid).bid
-      })) || [])
+      for (const drop of this.actionItem.essenceDropTable ?? []) {
+        list.push({ hrid: drop.itemHrid, count: (drop.minCount + drop.maxCount) / 2, rate: drop.dropRate * (1 + this.essenceRatio), marketPrice: getPriceOf(drop.itemHrid).bid })
+      }
+      for (const drop of this.actionItem.rareDropTable ?? []) {
+        list.push({ hrid: drop.itemHrid, count: (drop.minCount + drop.maxCount) / 2, rate: drop.dropRate * (1 + this.rareRatio), marketPrice: getPriceOf(drop.itemHrid).bid })
+      }
     }
     return list
   }

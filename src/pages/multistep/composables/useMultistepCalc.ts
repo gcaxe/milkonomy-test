@@ -3,18 +3,24 @@ import type { GraphNode, GraphWire, NodeCalcResult, UpupItemRow, UpupSummary } f
 import { ElMessage } from "element-plus"
 import { computed, nextTick, ref, watch } from "vue"
 import { getTrans } from "@/locales"
-import { balanceAndMutate, type BalanceResult } from "../utils/balance"
+import { usePlayerStore } from "@/pinia/stores/player"
+import { balanceAndMutate, balanceDrivers, type BalanceResult } from "../utils/balance"
+import { isFuncResolved } from "../utils/recipes"
 
 /**
  * 配平计算：点击「自动配平」后生成快照驱动六卡片与节点指标；
  * 图结构/数量变化 → 快照失效（卡片显示 --），拖动节点不失效。
  */
-export function useMultistepCalc(nodes: Ref<GraphNode[]>, wires: Ref<GraphWire[]>, rows: Ref<UpupItemRow[]>) {
+export function useMultistepCalc(nodes: Ref<GraphNode[]>, wires: Ref<GraphWire[]>, rows: Ref<UpupItemRow[]>, dormantLeaves: Ref<Set<string>>) {
   const balanceResult = ref<BalanceResult | null>(null)
+  const player = usePlayerStore()
+  const drivers = computed(() => balanceDrivers(nodes.value, wires.value, rows.value))
   let suppressReset = false
 
   // 结构签名：不含 x/y（拖动不触发失效），含 count（手动改数量触发失效）；折叠不影响配平
   const structureSig = computed(() => JSON.stringify([
+    player.configVersion,
+    rows.value[0]?.uid,
     nodes.value.map(n => [
       n.id,
       n.kind,
@@ -39,19 +45,26 @@ export function useMultistepCalc(nodes: Ref<GraphNode[]>, wires: Ref<GraphWire[]
     if (nv !== ov && !suppressReset) balanceResult.value = null
   })
 
-  /** 自动配平入口：以第一行用户填写数量为基准，其余按配方期望传播 */
   function balance() {
-    const driver = nodes.value.find(n => n.kind === "var" && n.rowUid != null && rows.value[0] && n.rowUid === rows.value[0].uid)
-    if (!driver || !driver.hrid) {
-      ElMessage.warning(getTrans("请先在第一行选择物品"))
+    const driver = drivers.value[0]
+    if (!driver) {
+      ElMessage.warning(getTrans("请选择起始物品或采集地点"))
       return
     }
-    if ((rows.value[0]?.count ?? 0) < 1) {
+    if (driver.kind === "var" && (rows.value[0]?.count ?? 0) < 1) {
       ElMessage.warning(getTrans("请将第一行数量改为大于1的数值"))
       return
     }
     suppressReset = true
-    const result = balanceAndMutate(nodes.value, wires.value, rows.value)
+    let result: BalanceResult
+    try {
+      result = balanceAndMutate(nodes.value, wires.value, rows.value)
+    } catch (error) {
+      suppressReset = false
+      balanceResult.value = null
+      ElMessage.warning(String(error instanceof Error ? error.message : error))
+      return
+    }
     // 红节点行数量同步（3 位小数）
     for (const n of nodes.value) {
       if (n.kind === "var" && n.rowUid != null && n.count != null) {
@@ -80,8 +93,8 @@ export function useMultistepCalc(nodes: Ref<GraphNode[]>, wires: Ref<GraphWire[]
         batchProfit: null,
         profitRate: null,
         totalTime: null,
-        processNodeCount: nodes.value.filter(isFuncResolvedOf).length,
-        sellLeafCount: nodes.value.filter(n => n.kind === "var" && n.varKind === "green").length,
+        processNodeCount: nodes.value.filter(isFuncResolved).length,
+        sellLeafCount: nodes.value.filter(n => n.kind === "var" && n.varKind === "green" && !dormantLeaves.value.has(n.id)).length,
         hourlyProfit: null,
         dailyProfit: null
       }
@@ -106,13 +119,5 @@ export function useMultistepCalc(nodes: Ref<GraphNode[]>, wires: Ref<GraphWire[]
   /** 用时占比明细（配平后提供，未配平为空） */
   const steps = computed(() => balanceResult.value?.steps ?? [])
 
-  return { summary, nodeResults, steps, balance }
-}
-
-function isFuncResolvedOf(n: GraphNode): boolean {
-  if (n.kind !== "func") return false
-  if (n.funcClass === "C") {
-    return !!n.mainItemHrid && n.enhanceLevel != null && n.protectLevel != null && !!n.protectionHrid
-  }
-  return !!n.actionHrid && (n.funcClass === "A" || n.catalystRank != null)
+  return { summary, nodeResults, steps, balance, drivers }
 }
