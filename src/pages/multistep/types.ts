@@ -1,8 +1,8 @@
-/** 变量节点种类：red=输入(市场买入/三采集/来自背包/NPC) blue=继续处理 green=叶子出售 rainbow=彩虹节点(红蓝绿三部分) */
+/** 变量节点种类：red=输入(市场买入/来自背包/NPC) blue=继续处理 green=叶子出售 rainbow=彩虹节点(红蓝绿三部分) */
 export type VarKind = "red" | "blue" | "green" | "rainbow"
-/** 函数节点类别：A=三造二厨(产物定配方) B=炼金(原料定配方) C=强化 */
-export type FuncClass = "A" | "B" | "C"
-/** 红节点获取方式 */
+/** 函数节点类别：A=三造二厨(产物定配方) B=炼金(原料定配方) C=强化 D=三采（地点定配方） */
+export type FuncClass = "A" | "B" | "C" | "D"
+/** 红节点获取方式，gather 仅用于识别旧存档 */
 export type ObtainMethod = "buy" | "gather" | "backpack" | "npc"
 /** 绿节点处理方式：出售 / 保留于背包 */
 export type SellMode = "sell" | "keep"
@@ -24,7 +24,7 @@ export interface GraphNode {
   hrid: string
   /** 物品强化等级（默认 0；强化节点产物为 +x） */
   level?: number
-  /** 该节点代表的物品数量（红节点与行同步；彩虹节点=蓝色部分） */
+  /** 三采起始动作次数，或该节点代表的物品数量（红节点与行同步；彩虹节点=蓝色部分） */
   count?: number
   /** 彩虹节点：绿色部分（剩余产量，按出售/保留处理） */
   greenPart?: number
@@ -40,7 +40,7 @@ export interface GraphNode {
   funcClass?: FuncClass
   /** A: 主要产物 hrid；B: 主要原料 hrid；C: 被强化装备 hrid（只接受 +0 装备） */
   mainItemHrid?: string
-  /** A: 具体配方动作 hrid（如 /actions/crafting/mystery_plank）；B: 炼金动作 hrid */
+  /** A: 具体配方动作 hrid（如 /actions/crafting/mystery_plank）；B: 炼金动作 hrid；D: 采集地点 hrid */
   actionHrid?: string
   /** B: 催化剂等级 0无 1普通 2至高 */
   catalystRank?: 0 | 1 | 2

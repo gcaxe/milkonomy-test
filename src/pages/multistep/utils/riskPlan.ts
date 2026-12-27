@@ -143,6 +143,7 @@ export interface Trial {
 export function prepareRisk(plan: MultistepPlan, result: BalanceResult, limits: SupplyLimits) {
   const driver = result.driver
   if (!driver) throw new Error("graph")
+  if (plan.nodes.some(n => n.funcClass === "D")) throw new Error("gather")
   const nodes = new Map(plan.nodes.map(n => [n.id, n]))
   const ports = new Map<string, Port[]>()
   const purchases: Charge[] = []

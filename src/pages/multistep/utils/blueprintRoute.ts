@@ -28,7 +28,7 @@ export function blueprintRoute(nodes: GraphNode[], wires: CompactPlan["w"]) {
     }
     const { funcClass, mainItemHrid, catalystRank, enhanceLevel, protectLevel, protectionHrid } = node
     const actionHrid = funcClass === "C" ? "/actions/enhancing/enhance" : node.actionHrid
-    if (!funcClass || !mainItemHrid || !actionHrid || catalystRank == null) return
+    if (!funcClass || funcClass === "D" || !mainItemHrid || !actionHrid || catalystRank == null) return
     let enhance
     if (funcClass === "C") {
       if (enhanceLevel == null || protectLevel == null || !protectionHrid) return

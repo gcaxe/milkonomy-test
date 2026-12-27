@@ -1,7 +1,8 @@
-import type { GraphNode } from "../types"
+import type { GraphNode, GraphWire } from "../types"
 import type { Action } from "~/game"
 import { CoinifyCalculator, DecomposeCalculator, TransmuteCalculator } from "@/calculator/alchemy"
 import { EnhanceCalculator } from "@/calculator/enhance"
+import { gatherAt, GatherCalculator, isGatherLocation } from "@/calculator/gather"
 import { ManufactureCalculator } from "@/calculator/manufacture"
 import { getActionDetailOf, getAlchemyEssenceDropTable, getAlchemyRareDropTable, getCoinifyTimeCost, getDecomposeTimeCost, getGameDataApi, getTransmuteTimeCost } from "@/common/apis/game"
 import { getTalismanStatOf, getTeaIngredientList } from "@/common/apis/player"
@@ -10,8 +11,6 @@ import { COIN_HRID } from "@/pinia/stores/game"
 
 /** A 类覆盖的动作（三造二厨：锻造/制造/裁缝 + 烹饪/冲泡） */
 const A_ACTION_LIST: Action[] = ["cheesesmithing", "crafting", "tailoring", "cooking", "brewing"]
-/** 三采集动作 */
-const GATHER_ACTION_LIST: Action[] = ["milking", "foraging", "woodcutting"]
 /** 炼金动作 key（B 类） */
 export type AlchemyActionKey = "coinify" | "decompose" | "transmute"
 
@@ -33,17 +32,28 @@ export function findProducingActionOf(hrid: string): string | null {
   return productionIndex.actions.get(hrid) ?? null
 }
 
-/**
- * 该物品可用的三采集动作（挤奶/采摘/伐木）；空数组=只能购买。
- * 注意：采集动作的产物在 dropTable（不是 outputItems），与 GatherCalculator 一致
- */
-export function getGatherActionsOf(hrid: string): string[] {
-  const gameData = getGameDataApi()
-  if (!gameData || !hrid) return []
-  return Object.keys(gameData.actionDetailMap)
-    .filter(k => GATHER_ACTION_LIST.some(a => k.startsWith(`/actions/${a}/`))
-      && (gameData.actionDetailMap[k].outputItems?.some(o => o.itemHrid === hrid)
-        || gameData.actionDetailMap[k].dropTable?.some(d => d.itemHrid === hrid)))
+/** 统一画布、配平及统计卡片对已选配方的判断。 */
+export function isFuncResolved(n: GraphNode): boolean {
+  if (n.kind !== "func") return false
+  if (n.funcClass === "C") return !!n.mainItemHrid && n.enhanceLevel != null && n.protectLevel != null && !!n.protectionHrid
+  if (n.funcClass === "D") return !!n.actionHrid && isGatherLocation(getGameDataApi()?.actionDetailMap[n.actionHrid])
+  return !!n.actionHrid && (n.funcClass === "A" || n.catalystRank != null)
+}
+
+/** 地点的掉落表会随游戏更新。读取旧图时先核对每条产物连线，避免用新数量给旧物品计价。 */
+export function validateGatherOutputs(nodes: GraphNode[], wires: GraphWire[]) {
+  for (const node of nodes) {
+    if (node.funcClass !== "D") continue
+    const outputs = node.actionHrid ? getFuncOutputPins(node) : []
+    const outgoing = wires.filter(w => w.fromPinId.startsWith(`${node.id}:`))
+    const matches = outputs.every((output, i) => {
+      const wire = outgoing.find(w => w.fromPinId === `${node.id}:out:${i || "main"}`)
+      return wire && nodes.some(n => n.kind === "var" && n.hrid === output.hrid && wire.toPinId === `${n.id}:in:main`)
+    })
+    if ((node.actionHrid && !outputs.length) || !matches || outgoing.length !== outputs.length || wires.some(w => w.toPinId.startsWith(`${node.id}:`))) {
+      throw new Error(getTrans("采集配方已变化，请重新选择采集地点"))
+    }
+  }
 }
 
 /** 该物品可用的炼金动作（点金/分解/转化）；依据 AlchemyDetail 判定（与 alchemy.ts 的 available 一致） */
@@ -98,7 +108,7 @@ export function resolveRecipeA(actionHrid: string): ResolvedRecipe {
  */
 export function getMundaneProductHridsOf(node: { funcClass?: string, actionHrid?: string, mainItemHrid?: string }): string[] {
   if (!node.actionHrid) return []
-  if (node.funcClass === "A") {
+  if (node.funcClass === "A" || node.funcClass === "D") {
     const detail = getActionDetailOf(node.actionHrid)
     return [
       ...(detail.essenceDropTable || []).map(d => d.itemHrid),
@@ -164,6 +174,10 @@ export type RecipeNodeView = Pick<GraphNode, "funcClass" | "mainItemHrid" | "act
 
 export function buildMultistepCalculator(n: RecipeNodeView, mainLevel: number = 0) {
   if (n.funcClass === "C") return null
+  if (n.funcClass === "D") {
+    const location = getActionDetailOf(n.actionHrid!)
+    return isGatherLocation(location) ? gatherAt(location) : null
+  }
   const cfg = { hrid: n.mainItemHrid!, project: getTrans("处理方式"), catalystRank: n.catalystRank ?? 0 }
   if (n.funcClass === "A") {
     const action = n.actionHrid!.split("/")[2] as Action
@@ -190,6 +204,12 @@ export function getFuncOutputPins(node: RecipeNodeView, mainLevel: number = 0, c
   // A：目标等级为整数时=outputItems 数量；小数拆分时=2（floor/ceil 两条）
   // B：分解=（强化精华?1:0）+decomposeItems；转化=transmuteDropTable；点金=1
   let mainCount: number
+  if (calc instanceof GatherCalculator) {
+    const { essenceDropTable, rareDropTable } = calc.actionItem
+    const products = calc.productList
+    const firstExtra = products.length - (essenceDropTable?.length ?? 0) - (rareDropTable?.length ?? 0)
+    return products.map((p, i) => ({ hrid: p.hrid, level: 0, mundane: i >= firstExtra }))
+  }
   if (node.funcClass === "A") {
     const detail = getActionDetailOf(node.actionHrid!)
     const target = (calc as ManufactureCalculator).targetLevel

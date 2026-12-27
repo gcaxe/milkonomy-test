@@ -29,7 +29,7 @@ export interface CompactPlan {
 export type CompactNode = [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number]
 
 const VAR_KIND = { red: 0, blue: 1, green: 2, rainbow: 3 } as const
-const FUNC_CLASS = { A: 0, B: 1, C: 2 } as const
+const FUNC_CLASS = { A: 0, B: 1, C: 2, D: 3 } as const
 const OBTAIN = { buy: 0, gather: 1, backpack: 2, npc: 3 } as const
 const SELL_MODE = { sell: 0, keep: 1 } as const
 
@@ -118,7 +118,8 @@ function hydratePlan(compact: CompactPlan): MultistepPlan {
       node.obtain = (["buy", "gather", "backpack", "npc"] as const)[obtain]
       node.sellMode = (["sell", "keep"] as const)[sellMode]
     } else {
-      node.funcClass = (["A", "B", "C"] as const)[cls]
+      node.funcClass = (["A", "B", "C", "D"] as const)[cls]
+      if (node.funcClass === "D" && count >= 0) node.count = count
       node.mainItemHrid = hridOf(mainHridIdx) || undefined
       node.actionHrid = actionHridIdx >= 0 ? a[actionHridIdx] : undefined
       if (catalyst >= 0) node.catalystRank = catalyst as 0 | 1 | 2
